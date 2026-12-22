@@ -44,16 +44,15 @@ impl App {
         let mut panes = Vec::new();
         for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
             workspaces.push(self.workspace_info(ws_idx));
-            for tab_idx in 0..ws.tabs.len() {
-                if let Some(tab) = self.tab_info(ws_idx, tab_idx) {
-                    tabs.push(tab);
+            for (tab_idx, tab) in ws.tabs.iter().enumerate() {
+                if let Some(tab_info) = self.tab_info(ws_idx, tab_idx) {
+                    tabs.push(tab_info);
                 }
                 if let Some(layout) = self.pane_layout_snapshot(ws_idx, tab_idx) {
                     layouts.push(layout);
                 }
                 panes.extend(
-                    ws.tabs[tab_idx]
-                        .layout
+                    tab.layout
                         .pane_ids()
                         .into_iter()
                         .filter_map(|pane_id| pane_info(self, ws_idx, pane_id)),

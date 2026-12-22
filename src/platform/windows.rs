@@ -2691,7 +2691,9 @@ fn read_process_command_line(process: HANDLE) -> Option<String> {
         return None;
     }
     let units = buffer[string_offset..string_offset + length]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|unit| u16::from_ne_bytes([unit[0], unit[1]]))
         .collect::<Vec<_>>();
     String::from_utf16(&units)
@@ -2936,7 +2938,9 @@ fn read_clipboard_unicode_text() -> Option<String> {
             }
             let bytes = clipboard_global_bytes(CF_UNICODETEXT as u32, MAX_CLIPBOARD_TEXT_BYTES)?;
             let units = bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
                 .take_while(|unit| *unit != 0);
             return String::from_utf16(&units.collect::<Vec<_>>()).ok();
@@ -3930,7 +3934,9 @@ mod tests {
             .decode(encoded)
             .unwrap();
         let utf16 = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
             .collect::<Vec<_>>();
         assert_eq!(
