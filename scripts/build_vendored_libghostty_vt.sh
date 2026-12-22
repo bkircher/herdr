@@ -11,7 +11,8 @@ if [[ ! -f "$VENDORED_DIR/build.zig" ]]; then
 fi
 
 cd "$VENDORED_DIR"
-zig build -Demit-lib-vt -Doptimize="$OPTIMIZE" "$@"
+# As in build.rs, keep Herdr's release tags out of Ghostty's app version.
+"${ZIG:-zig}" build -Demit-lib-vt -Doptimize="$OPTIMIZE" -Dversion-string="$(<LIB_VERSION)" "$@"
 
 echo
 printf 'built libghostty-vt in %s/zig-out\n' "$VENDORED_DIR"

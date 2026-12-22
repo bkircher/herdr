@@ -22,7 +22,8 @@ class WindowsCrossTests(unittest.TestCase):
             contents = windows_cross.libc_contents(root)
             self.assertIn(f"include_dir={root / 'sdk/include/ucrt'}\n", contents)
             self.assertIn(f"msvc_lib_dir={root / 'crt/lib/x86_64'}\n", contents)
-            self.assertTrue(contents.endswith("gcc_dir=\n"))
+            self.assertIn("cc_dir=", contents.splitlines())
+            self.assertIn("darwin_sdk_dir=", contents.splitlines())
             (root / "crt/include/vcruntime.h").unlink()
             with self.assertRaisesRegex(ValueError, "missing .*vcruntime.h"):
                 windows_cross.libc_contents(root)

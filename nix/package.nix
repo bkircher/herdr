@@ -3,31 +3,20 @@
   stdenv,
   rustPlatform,
   callPackage,
-  runCommand,
-  zig_0_16,
-  zstd,
+  zig_0_17,
   pkg-config,
   git,
-  cctools ? null,
+  darwin,
   xcbuild ? null,
 }:
 
 let
   manifest = lib.importTOML ../Cargo.toml;
-  zigDeps = callPackage ../vendor/libghostty-vt/build.zig.zon.nix {
+  zigDeps = callPackage ../vendor/libghostty-vt/deps/packages.nix {
     name = "herdr-libghostty-vt-zig-cache";
-    inherit zstd;
-    linkFarm =
-      name: entries:
-      runCommand name { } ''
-        mkdir -p $out
-        ${lib.concatMapStringsSep "\n" (entry: ''
-          cp -rL ${entry.path} $out/${entry.name}
-        '') entries}
-      '';
   };
   darwinToolchain = lib.optionals stdenv.hostPlatform.isDarwin [
-    cctools
+    darwin.cctools
     xcbuild
   ];
 in
@@ -68,7 +57,7 @@ rustPlatform.buildRustPackage {
     LIBGHOSTTY_VT_OPTIMIZE = "ReleaseFast";
     LIBGHOSTTY_VT_SIMD = "true";
     LIBGHOSTTY_VT_ZIG_SYSTEM_DIR = zigDeps;
-    ZIG = lib.getExe zig_0_16;
+    ZIG = lib.getExe zig_0_17;
   };
 
   preBuild = ''

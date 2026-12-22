@@ -2230,7 +2230,7 @@ impl GhosttyPaneTerminal {
             return None;
         }
         let (mut encoder, (x, y)) = ghostty_mouse_encoder_for_terminal(&core.terminal, position)?;
-        event.set_position(x, y);
+        event.set_position(x, y).ok()?;
         encoder
             .encode(&event)
             .ok()

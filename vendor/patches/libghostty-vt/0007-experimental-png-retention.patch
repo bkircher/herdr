@@ -1,56 +1,38 @@
 diff --git a/vendor/libghostty-vt/include/ghostty/vt/kitty_graphics.h b/vendor/libghostty-vt/include/ghostty/vt/kitty_graphics.h
-index 99cee60a..8dad8086 100644
+index 6c287ff6..8dc75be7 100644
 --- a/vendor/libghostty-vt/include/ghostty/vt/kitty_graphics.h
 +++ b/vendor/libghostty-vt/include/ghostty/vt/kitty_graphics.h
-@@ -391,12 +391,13 @@ typedef enum GHOSTTY_ENUM_TYPED {
-   /**
-    * Borrowed pointer to the raw pixel data. Valid as long as the
-    * underlying terminal is not mutated. Returns GHOSTTY_NO_VALUE when
--   * the image metadata is resident but its pixel payload is pending.
-+   * the image metadata is resident but its pixel payload is pending, or
-+   * when the experimental PRESERVE_PNG option retained encoded PNG data.
+@@ -325,7 +325,8 @@ typedef enum GHOSTTY_ENUM_TYPED {
+    * length is always width * height * bytes per pixel for the reported
+    * format.
     *
-    * The data is always fully decoded, uncompressed pixels in the
-    * format reported by GHOSTTY_KITTY_IMAGE_DATA_FORMAT: zlib payloads
--   * are inflated and PNG payloads are decoded to RGBA at transmission
--   * time, before the image is stored. Consumers can upload this
-+   * are inflated and PNG payloads are normally decoded to RGBA at transmission
-+   * time, before the image is stored. Consumers can upload returned pixels
-    * directly to the GPU without any decode step.
+-   * Returns GHOSTTY_NO_VALUE if the image's pixels have not arrived yet.
++   * Returns GHOSTTY_NO_VALUE if pixels are pending, or if the image is
++   * retained as encoded PNG bytes or an immutable file until materialized.
+    * The expected size is still available through
+    * GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_EXPECTED_LEN.
     *
-    * For an animated image (Kitty graphics animation, actions a=f/a=a)
-@@ -412,7 +413,7 @@ typedef enum GHOSTTY_ENUM_TYPED {
-   /**
-    * Length of the raw pixel data in bytes. Always equal to
-    * width * height * bytes-per-pixel for the reported format. For a
--   * pending image, this is the expected length reserved against the
-+   * pending or encoded PNG image, this is the expected decoded length reserved against the
-    * storage limit even though DATA_PTR is not available yet.
-    *
-    * Output type: size_t *
-@@ -439,6 +440,17 @@ typedef enum GHOSTTY_ENUM_TYPED {
+@@ -393,6 +394,15 @@ typedef enum GHOSTTY_ENUM_TYPED {
     */
-   GHOSTTY_KITTY_IMAGE_DATA_GENERATION = 9,
+   GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION = 9,
 
-+  /** Owned encoded PNG bytes, borrowed until the next mutation. NO_VALUE
-+   * unless experimentally retained. Output type: const uint8_t **.
++  /** Retained PNG bytes, borrowed until the next mutation. NO_VALUE
++   * unless experimentally retained. Output type: GhosttyString *.
 +   */
-+  GHOSTTY_KITTY_IMAGE_DATA_ENCODED_PNG_PTR = 10,
-+  /** Encoded PNG length; NO_VALUE unless retained. Output type: size_t *. */
-+  GHOSTTY_KITTY_IMAGE_DATA_ENCODED_PNG_LEN = 11,
++  GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_ENCODED_PNG = 10,
 +  /** Borrowed void* backing context; valid only while image is unchanged. */
-+  GHOSTTY_KITTY_IMAGE_DATA_FILE_CONTEXT = 12,
++  GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FILE_CONTEXT = 12,
 +  /** uint64_t immutable revision fingerprint; never reads image pixels. */
-+  GHOSTTY_KITTY_IMAGE_DATA_FILE_IDENTITY = 13,
++  GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FILE_IDENTITY = 13,
 +
-   GHOSTTY_KITTY_IMAGE_DATA_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
+   GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
  } GhosttyKittyGraphicsImageData;
 
 diff --git a/vendor/libghostty-vt/include/ghostty/vt/terminal.h b/vendor/libghostty-vt/include/ghostty/vt/terminal.h
-index 81f9ebd0..6404af53 100644
+index e311d00f..a400e0ca 100644
 --- a/vendor/libghostty-vt/include/ghostty/vt/terminal.h
 +++ b/vendor/libghostty-vt/include/ghostty/vt/terminal.h
-@@ -27,6 +27,39 @@
+@@ -28,6 +28,39 @@
  extern "C" {
  #endif
 
@@ -87,68 +69,62 @@ index 81f9ebd0..6404af53 100644
 +    const GhosttyKittyImageSnapshotFileRequest *request,
 +    GhosttyKittyImageFileBacking *out_backing);
 +
- /** @defgroup terminal Terminal
+ /** @addtogroup terminal
   *
-  * Complete terminal emulator state and rendering.
-@@ -1545,6 +1578,14 @@ typedef enum GHOSTTY_ENUM_TYPED {
-    * Input type: size_t*
+  * A GhosttyTerminal is a whole terminal emulator: you write VT data into it, and
+@@ -2651,6 +2684,14 @@ typedef enum GHOSTTY_ENUM_TYPED {
+    * Input type: GhosttyTerminalResizeWindowFn
     */
-   GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES = 39,
+   GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW = 48,
 +
 +  /** Experimental, default-off PNG retention for quiet base transmissions.
-+   * Input type: bool*. NULL is a no-op. Corrupt compressed pixels may only
++   * Input type: bool*. NULL disables. Corrupt compressed pixels may only
 +   * be detected when an animation operation materializes the image.
 +   */
-+  GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_PRESERVE_PNG = 40,
++  GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_PRESERVE_PNG = 49,
 +  /** Optional synchronous GhosttyKittyImageSnapshotFileFn; NULL disables. */
-+  GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_SNAPSHOT_FILE = 41,
++  GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_SNAPSHOT_FILE = 50,
    GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
  } GhosttyTerminalOption;
 
 diff --git a/vendor/libghostty-vt/src/terminal/c/kitty_graphics.zig b/vendor/libghostty-vt/src/terminal/c/kitty_graphics.zig
-index 2bd5e862..c66b13be 100644
+index ae974152..e7b9cae0 100644
 --- a/vendor/libghostty-vt/src/terminal/c/kitty_graphics.zig
 +++ b/vendor/libghostty-vt/src/terminal/c/kitty_graphics.zig
-@@ -183,6 +183,10 @@ pub const ImageData = enum(c_int) {
-     data_ptr = 7,
-     data_len = 8,
+@@ -200,6 +200,9 @@ pub const ImageData = enum(c_int) {
+     pixels = 7,
+     expected_len = 8,
      generation = 9,
-+    encoded_png_ptr = 10,
-+    encoded_png_len = 11,
++    encoded_png = 10,
 +    file_context = 12,
 +    file_identity = 13,
 
-     pub fn OutType(comptime self: ImageData) type {
-         return switch (self) {
-@@ -190,9 +194,10 @@ pub const ImageData = enum(c_int) {
+     _,
+
+@@ -209,9 +212,10 @@ pub const ImageData = enum(c_int) {
              .id, .number, .width, .height => u32,
              .format => ImageFormat,
              .compression => ImageCompression,
--            .data_ptr => [*]const u8,
--            .data_len => usize,
+-            .pixels => lib.String,
++            .pixels, .encoded_png => lib.String,
+             .expected_len => usize,
 -            .generation => u64,
-+            .data_ptr, .encoded_png_ptr => [*]const u8,
-+            .data_len, .encoded_png_len => usize,
 +            .generation, .file_identity => u64,
 +            .file_context => ?*anyopaque,
+             _ => void,
          };
      }
- };
-@@ -266,7 +271,26 @@ fn imageGetTyped(
+@@ -311,7 +315,22 @@ fn imageGetTyped(
          // data; the image generation changes whenever the current
          // frame does, so generation-keyed caches stay coherent.
-         .data_ptr => out.* = (image.renderData().bytes() orelse return .no_value).ptr,
--        .data_len => out.* = image.renderData().len(),
-+        .data_len => out.* = switch (image.renderData()) {
+         .pixels => out.* = .init(image.renderData().bytes() orelse return .no_value),
+-        .expected_len => out.* = image.renderData().len(),
++        .expected_len => out.* = switch (image.renderData()) {
 +            .encoded_png => |png| png.decoded_len,
 +            else => image.renderData().len(),
 +        },
-+        .encoded_png_ptr => out.* = switch (image.data) {
-+            .encoded_png => |png| png.bytes.ptr,
-+            else => return .no_value,
-+        },
-+        .encoded_png_len => out.* = switch (image.data) {
-+            .encoded_png => |png| png.bytes.len,
++        .encoded_png => out.* = switch (image.data) {
++            .encoded_png => |png| .init(png.bytes),
 +            else => return .no_value,
 +        },
 +        .file_context => out.* = switch (image.data) {
@@ -160,29 +136,29 @@ index 2bd5e862..c66b13be 100644
 +            else => return .no_value,
 +        },
          .generation => out.* = image.generation,
+         _ => comptime unreachable,
      }
-
 diff --git a/vendor/libghostty-vt/src/terminal/c/terminal.zig b/vendor/libghostty-vt/src/terminal/c/terminal.zig
-index 91bbe310..e825183e 100644
+index 6c5a9ff2..1db089d5 100644
 --- a/vendor/libghostty-vt/src/terminal/c/terminal.zig
 +++ b/vendor/libghostty-vt/src/terminal/c/terminal.zig
-@@ -13,6 +13,7 @@ const ScreenSet = @import("../ScreenSet.zig");
+@@ -14,6 +14,7 @@ const ScreenSet = @import("../ScreenSet.zig");
  const PageList = @import("../PageList.zig");
  const apc = @import("../apc.zig");
  const kitty = @import("../kitty/key.zig");
 +const kitty_image = @import("../kitty/graphics_image.zig");
  const kitty_gfx_c = @import("kitty_graphics.zig");
  const modes = @import("../modes.zig");
- const point = @import("../point.zig");
-@@ -257,6 +258,7 @@ const Effects = struct {
-     clipboard_write: ?ClipboardWriteFn = null,
-     clipboard_read: ?ClipboardReadFn = null,
+ const mouse = @import("../mouse.zig");
+@@ -358,6 +359,7 @@ pub const Effects = struct {
      unknown_sequence: ?UnknownSequenceFn = null,
+     render_hold: ?RenderHoldFn = null,
+     resize_window: ?ResizeWindowFn = null,
 +    snapshot_file: ?SnapshotFileFn = null,
 
      /// Scratch buffer for DA1 feature codes. The device attributes
      /// trampoline converts C feature codes into this buffer and returns
-@@ -265,6 +267,14 @@ const Effects = struct {
+@@ -366,6 +368,14 @@ pub const Effects = struct {
      /// (`reportDeviceAttributes`) reads it before any re-entrant call.
      da_features_buf: [64]device_attributes.Primary.Feature = undefined,
 
@@ -197,15 +173,16 @@ index 91bbe310..e825183e 100644
      /// C function pointer type for the write_pty callback.
      pub const WritePtyFn = *const fn (Terminal, ?*anyopaque, [*]const u8, usize) callconv(lib.calling_conv) void;
 
-@@ -1174,12 +1184,15 @@ pub const Option = enum(c_int) {
-     terminfo_name = 37,
-     clipboard_read = 38,
-     clipboard_write_max_bytes = 39,
-+    kitty_image_preserve_png = 40,
-+    kitty_image_snapshot_file = 41,
+@@ -1504,6 +1514,8 @@ pub const Option = enum(c_int) {
+     xt_checksum_extension = 46,
+     program_status = 47,
+     resize_window = 48,
++    kitty_image_preserve_png = 49,
++    kitty_image_snapshot_file = 50,
 
-     /// Input type expected for setting the option.
-     pub fn InType(comptime self: Option) type {
+     _,
+
+@@ -1512,6 +1524,7 @@ pub const Option = enum(c_int) {
          return switch (self) {
              .userdata => ?*const anyopaque,
              .write_pty => ?Effects.WritePtyFn,
@@ -213,20 +190,20 @@ index 91bbe310..e825183e 100644
              .bell => ?Effects.BellFn,
              .color_scheme => ?Effects.ColorSchemeFn,
              .desktop_notification => ?Effects.DesktopNotificationFn,
-@@ -1197,6 +1210,7 @@ pub const Option = enum(c_int) {
-             .color_foreground, .color_background, .color_cursor => ?*const color.RGB.C,
+@@ -1535,6 +1548,7 @@ pub const Option = enum(c_int) {
              .color_palette => ?*const color.PaletteC,
              .kitty_image_storage_limit => ?*const u64,
+             .xt_checksum_extension => ?*const u8,
 +            .kitty_image_preserve_png,
              .kitty_image_medium_file,
              .kitty_image_medium_shared_mem,
              .glyph_protocol,
-@@ -1250,6 +1264,17 @@ fn setTyped(
+@@ -1588,6 +1602,17 @@ fn setTyped(
      switch (option) {
          .userdata => wrapper.effects.userdata = @constCast(value),
          .write_pty => wrapper.effects.write_pty = value,
 +        .kitty_image_snapshot_file => {
-+            if (comptime !build_options.kitty_graphics) return .success;
++            if (comptime !lib.feature(.kitty_graphics)) return .unsupported;
 +            wrapper.effects.snapshot_file = value;
 +            var it = wrapper.terminal.screens.all.iterator();
 +            while (it.next()) |entry| {
@@ -239,7 +216,7 @@ index 91bbe310..e825183e 100644
          .bell => wrapper.effects.bell = value,
          .color_scheme => wrapper.effects.color_scheme = value,
          .desktop_notification => wrapper.effects.desktop_notification = value,
-@@ -1330,6 +1355,7 @@ fn setTyped(
+@@ -1688,11 +1713,13 @@ fn setTyped(
                  screen.kitty_images.setLimit(screen.io, screen.alloc, screen, limit);
              }
          },
@@ -247,7 +224,13 @@ index 91bbe310..e825183e 100644
          .kitty_image_medium_file,
          .kitty_image_medium_shared_mem,
          => {
-@@ -1339,6 +1365,7 @@ fn setTyped(
+             if (comptime !lib.feature(.kitty_graphics)) return .unsupported;
+             const val = if (value) |v| v.* else switch (option) {
++                .kitty_image_preserve_png => default_options.kitty_image_loading_limits.preserve_png,
+                 .kitty_image_medium_file => default_options.kitty_image_loading_limits.file,
+                 .kitty_image_medium_shared_mem => default_options.kitty_image_loading_limits.shared_memory,
+                 else => comptime unreachable,
+@@ -1701,6 +1728,7 @@ fn setTyped(
              while (it.next()) |entry| {
                  const screen = entry.value.*;
                  switch (option) {
@@ -255,11 +238,42 @@ index 91bbe310..e825183e 100644
                      .kitty_image_medium_file => screen.kitty_images.image_limits.file = val,
                      .kitty_image_medium_shared_mem => screen.kitty_images.image_limits.shared_memory = val,
                      else => unreachable,
+diff --git a/vendor/libghostty-vt/src/terminal/c/types.zig b/vendor/libghostty-vt/src/terminal/c/types.zig
+index 17970a17..a2f19cb3 100644
+--- a/vendor/libghostty-vt/src/terminal/c/types.zig
++++ b/vendor/libghostty-vt/src/terminal/c/types.zig
+@@ -35,6 +35,7 @@ const grid_ref = @import("grid_ref.zig");
+ const io = @import("io.zig");
+ const key_encode = @import("key_encode.zig");
+ const kitty_graphics = @import("kitty_graphics.zig");
++const kitty_image = @import("../kitty/graphics_image.zig");
+ const mouse_encode = @import("mouse_encode.zig");
+ const mouse_event = @import("mouse_event.zig");
+ const osc = @import("osc.zig");
+@@ -402,6 +403,8 @@ pub const type_decls = [_]TypeDecl{
+     .initStruct("GhosttyGridRef", grid_ref.CGridRef),
+     .initStruct("GhosttyKeyEventWin32", input_key.KeyEvent.Win32),
+     .initStruct("GhosttyKittyGraphicsPlacementRenderInfo", kitty_graphics.PlacementRenderInfo),
++    .initStruct("GhosttyKittyImageFileBacking", kitty_image.FileBacking),
++    .initStruct("GhosttyKittyImageSnapshotFileRequest", kitty_image.SnapshotFileRequest),
+     .initStruct("GhosttyMimeReader", io.MimeReader),
+     .initStruct("GhosttyMouseEncoderSize", mouse_encode.Size),
+     .initStruct("GhosttyMousePosition", mouse_event.Position),
+@@ -594,6 +597,9 @@ pub const type_decls = [_]TypeDecl{
+     .initCallback("GhosttyAllocatorResizeFn", lib.alloc.ResizeFn),
+     .initCallback("GhosttyClipboardReadReplyFn", terminal.ClipboardReadReplyFn),
+     .initCallback("GhosttyClipboardWriteReplyFn", terminal.ClipboardWriteReplyFn),
++    .initCallback("GhosttyKittyImageFileReadFn", kitty_image.FileBacking.ReadFn),
++    .initCallback("GhosttyKittyImageFileReleaseFn", kitty_image.FileBacking.ReleaseFn),
++    .initCallback("GhosttyKittyImageSnapshotFileFn", terminal.Effects.SnapshotFileFn),
+     .initCallback("GhosttyMimeReaderFn", io.MimeReaderFn),
+     .initCallback("GhosttyReaderFn", io.ReaderFn),
+     .initCallback("GhosttySysDecodePngFn", sys.DecodePngFn),
 diff --git a/vendor/libghostty-vt/src/terminal/kitty/graphics_exec.zig b/vendor/libghostty-vt/src/terminal/kitty/graphics_exec.zig
-index b1b968b2..203190f1 100644
+index f008d333..4dee1638 100644
 --- a/vendor/libghostty-vt/src/terminal/kitty/graphics_exec.zig
 +++ b/vendor/libghostty-vt/src/terminal/kitty/graphics_exec.zig
-@@ -509,6 +509,11 @@ fn transmitAnimationFrame(
+@@ -527,6 +527,11 @@ fn transmitAnimationFrame(
          result.message = "ENOENT: image not found";
          return result;
      };
@@ -271,7 +285,7 @@ index b1b968b2..203190f1 100644
      result.id = img.id;
 
      var loading = LoadingImage.init(
-@@ -773,6 +778,10 @@ fn controlAnimation(
+@@ -804,6 +809,10 @@ fn controlAnimation(
          result.message = "ENOENT: image not found";
          return result;
      };
@@ -282,7 +296,7 @@ index b1b968b2..203190f1 100644
 
      const anim = ensureAnimation(alloc, img) catch |err| {
          encodeError(&result, err);
-@@ -857,6 +866,11 @@ fn composeAnimation(
+@@ -888,6 +897,11 @@ fn composeAnimation(
          result.message = "ENOENT: image not found";
          return result;
      };
@@ -294,19 +308,19 @@ index b1b968b2..203190f1 100644
      result.id = img.id;
      if (img.data.bytes() == null) {
          result.message = "EINVAL: image data incomplete";
-@@ -1058,7 +1072,10 @@ fn loadAndAddImage(
-     // loading.debugDump() catch unreachable;
-
-     // Validate and store our image
+@@ -1200,7 +1214,10 @@ fn loadAndAddImage(
+     // Validate and store our image. The old image is deleted only once
+     // the new one is valid, right before the new one takes its ID.
+     // `replaced` was read above because complete resets loading.image.
 -    var img = try loading.complete(alloc);
 +    var img = if (storage.image_limits.preserve_png)
 +        try loading.completePreservingPng(alloc)
 +    else
 +        try loading.complete(alloc);
      errdefer img.deinit(alloc);
+     if (replaced) |id| deleteReplacedImage(io, alloc, terminal, id);
      try storage.addImage(io, alloc, terminal.screens.active, img);
-
-@@ -3601,3 +3618,87 @@ test "kittygfx animation: control negative gap makes frame gapless" {
+@@ -4072,3 +4089,87 @@ test "kittygfx animation: control negative gap makes frame gapless" {
      const anim = storage.imagePtrByIdOrNumber(1, 0).?.animation.?;
      try testing.expectEqual(@as(u32, 0), anim.frames.items[0].gap_ms);
  }
@@ -395,10 +409,10 @@ index b1b968b2..203190f1 100644
 +    try testing.expect(storage.loading == null);
 +}
 diff --git a/vendor/libghostty-vt/src/terminal/kitty/graphics_image.zig b/vendor/libghostty-vt/src/terminal/kitty/graphics_image.zig
-index e411bafe..c841c48d 100644
+index d25afa6e..e8a5c17e 100644
 --- a/vendor/libghostty-vt/src/terminal/kitty/graphics_image.zig
 +++ b/vendor/libghostty-vt/src/terminal/kitty/graphics_image.zig
-@@ -21,6 +21,24 @@ const max_dimension = 10000;
+@@ -22,6 +22,27 @@ const max_dimension = 10000;
  /// Maximum size in bytes, taken from Kitty.
  const max_size = 400 * 1024 * 1024; // 400MB
 
@@ -407,8 +421,11 @@ index e411bafe..c841c48d 100644
 +    context: ?*anyopaque,
 +    identity: u64,
 +    len: usize,
-+    read: ?*const fn (?*anyopaque, [*]u8, usize) callconv(.c) bool,
-+    release: ?*const fn (?*anyopaque) callconv(.c) void,
++    read: ?ReadFn,
++    release: ?ReleaseFn,
++
++    pub const ReadFn = *const fn (?*anyopaque, [*]u8, usize) callconv(.c) bool;
++    pub const ReleaseFn = *const fn (?*anyopaque) callconv(.c) void;
 +};
 +pub const SnapshotFileRequest = extern struct {
 +    size: usize = @sizeOf(SnapshotFileRequest),
@@ -423,15 +440,15 @@ index e411bafe..c841c48d 100644
  /// An image that is still being loaded. The image should be initialized
  /// using init on the first chunk and then addData for each subsequent
  /// chunk. Once all chunks have been added, complete should be called
-@@ -29,6 +47,7 @@ pub const LoadingImage = struct {
+@@ -30,6 +51,7 @@ pub const LoadingImage = struct {
      /// The in-progress image. The first chunk must have all the metadata
      /// so this comes from that initially.
      image: Image,
 +    snapshot_file: ?SnapshotFileHook = null,
 
      /// The data that is being built up.
-     data: std.ArrayListUnmanaged(u8) = .empty,
-@@ -85,6 +104,8 @@ pub const LoadingImage = struct {
+     data: std.ArrayList(u8) = .empty,
+@@ -86,6 +108,8 @@ pub const LoadingImage = struct {
              disabled: void,
          },
          shared_memory: bool,
@@ -440,7 +457,7 @@ index e411bafe..c841c48d 100644
 
          /// Enables all filesystem-related image transmission mediums. `path`
          /// is the temporary directory to expect files in when files are
-@@ -132,6 +153,10 @@ pub const LoadingImage = struct {
+@@ -133,6 +157,10 @@ pub const LoadingImage = struct {
                  .metadata = .{ .transient = t.usage.transient },
              },
 
@@ -451,7 +468,7 @@ index e411bafe..c841c48d 100644
              .display = cmd.display(),
              .quiet = cmd.quiet,
              .response = .{
-@@ -427,6 +452,16 @@ pub const LoadingImage = struct {
+@@ -433,6 +461,16 @@ pub const LoadingImage = struct {
              return error.InvalidData;
          }
 
@@ -468,8 +485,8 @@ index e411bafe..c841c48d 100644
          var buf: [4096]u8 = undefined;
          var buf_reader = file.reader(io, &buf);
          if (t.offset > 0) {
-@@ -468,6 +503,32 @@ pub const LoadingImage = struct {
-         self.data = .{ .items = managed.items, .capacity = managed.capacity };
+@@ -474,6 +512,32 @@ pub const LoadingImage = struct {
+         self.data = managed;
      }
 
 +    /// Accept only complete callback records. A malformed success falls back
@@ -501,7 +518,7 @@ index e411bafe..c841c48d 100644
      /// Returns the canonical path of an open file after applying the file
      /// transmission blocklist.
      fn validatedFilePath(io: std.Io, file: std.Io.File, buf: []u8) ![]const u8 {
-@@ -569,7 +630,7 @@ pub const LoadingImage = struct {
+@@ -576,7 +640,7 @@ pub const LoadingImage = struct {
          // Data length must be what we expect.
          const bpp = command.Transmission.formatBpp(img.format);
          const expected_len = img.width * img.height * bpp;
@@ -510,7 +527,7 @@ index e411bafe..c841c48d 100644
          if (self.frame != null) {
              // Kitty allows animation frames to exceed their expected length
              // and just truncates it. Not sure if thats expected but lets
-@@ -592,12 +653,37 @@ pub const LoadingImage = struct {
+@@ -599,12 +663,37 @@ pub const LoadingImage = struct {
 
          // Everything looks good, copy the image data over.
          var result = self.image;
@@ -549,7 +566,7 @@ index e411bafe..c841c48d 100644
      /// Debug function to write the data to a file. This is useful for
      /// capturing some test data for unit tests.
      pub fn debugDump(io: std.Io, self: LoadingImage) !void {
-@@ -768,11 +854,16 @@ pub const Image = struct {
+@@ -810,11 +899,16 @@ pub const Image = struct {
          /// Expected decoded byte length for a payload that has not arrived.
          pending: usize,
 
@@ -566,7 +583,7 @@ index e411bafe..c841c48d 100644
              };
          }
 
-@@ -780,7 +871,7 @@ pub const Image = struct {
+@@ -822,7 +916,7 @@ pub const Image = struct {
          pub fn bytes(self: Data) ?[]const u8 {
              return switch (self) {
                  .complete => |data| data,
@@ -575,7 +592,7 @@ index e411bafe..c841c48d 100644
              };
          }
 
-@@ -792,10 +883,43 @@ pub const Image = struct {
+@@ -834,10 +928,43 @@ pub const Image = struct {
              switch (self.*) {
                  .complete => |data| if (data.len > 0) alloc.free(data),
                  .pending => {},
@@ -619,7 +636,7 @@ index e411bafe..c841c48d 100644
      pub fn deinit(self: *Image, alloc: Allocator) void {
          self.data.deinit(alloc);
          if (self.animation) |anim| {
-@@ -2159,3 +2283,404 @@ test "limits: temporary file medium allowed by limits" {
+@@ -2435,3 +2562,404 @@ test "limits: temporary file medium allowed by limits" {
      );
      defer loading.deinit(alloc);
  }
@@ -650,7 +667,7 @@ index e411bafe..c841c48d 100644
 +        if (kind[2] & 0x20 != 0) return error.InvalidData;
 +        const body = bytes[offset + 8 ..][0..len];
 +        const crc = std.mem.readInt(u32, bytes[offset + 8 + len ..][0..4], .big);
-+        if (std.hash.crc.Crc32IsoHdlc.hash(bytes[offset + 4 ..][0 .. len + 4]) != crc)
++        if (std.hash.Crc32.hash(bytes[offset + 4 ..][0 .. len + 4]) != crc)
 +            return error.InvalidData;
 +        offset += len + 12;
 +        if (std.mem.eql(u8, kind, "IHDR")) {
@@ -752,7 +769,7 @@ index e411bafe..c841c48d 100644
 +            const crc_start = out.items.len;
 +            try out.appendSlice(testing.allocator, kind);
 +            try out.appendSlice(testing.allocator, body);
-+            std.mem.writeInt(u32, &word, std.hash.crc.Crc32IsoHdlc.hash(out.items[crc_start..]), .big);
++            std.mem.writeInt(u32, &word, std.hash.Crc32.hash(out.items[crc_start..]), .big);
 +            try out.appendSlice(testing.allocator, &word);
 +        }
 +        fn make(color: u8, depth: u8, chunks: []const Chunk) ![]u8 {
@@ -830,7 +847,7 @@ index e411bafe..c841c48d 100644
 +    // CRC-valid ancillary chunk: inspection must delegate, not retain or
 +    // return UnsupportedPngRetention to the caller.
 +    var chunk = [_]u8{ 0, 0, 0, 1, 's', 'B', 'I', 'T', 8, 0, 0, 0, 0 };
-+    std.mem.writeInt(u32, chunk[9..13], std.hash.crc.Crc32IsoHdlc.hash(chunk[4..9]), .big);
++    std.mem.writeInt(u32, chunk[9..13], std.hash.Crc32.hash(chunk[4..9]), .big);
 +    try loading.addData(testing.allocator, &chunk);
 +    try loading.addData(testing.allocator, png[33..]);
 +    try testing.expectError(error.InvalidData, loading.completePreservingPng(testing.allocator));
@@ -1025,19 +1042,19 @@ index e411bafe..c841c48d 100644
 +    try testing.expectEqual(@as(usize, 2), fake.releases);
 +}
 diff --git a/vendor/libghostty-vt/src/terminal/kitty/graphics_storage.zig b/vendor/libghostty-vt/src/terminal/kitty/graphics_storage.zig
-index 897c8944..bd8cd424 100644
+index e6d2e0a1..d1026d69 100644
 --- a/vendor/libghostty-vt/src/terminal/kitty/graphics_storage.zig
 +++ b/vendor/libghostty-vt/src/terminal/kitty/graphics_storage.zig
-@@ -154,7 +154,7 @@ pub const ImageStorage = struct {
-             if (img.generation != self.generation) return false;
-
+@@ -227,7 +227,7 @@ pub const ImageStorage = struct {
+         ) bool {
+             const img = self.image(storage) orelse return false;
              const expected_len = switch (img.data) {
 -                .complete => return false,
 +                .complete, .encoded_png, .native_file => return false,
                  .pending => |len| len,
              };
              if (data.len != expected_len) return false;
-@@ -975,6 +975,15 @@ pub const ImageStorage = struct {
+@@ -1154,6 +1154,15 @@ pub const ImageStorage = struct {
          img.generation = self.generation;
      }
 
@@ -1053,3 +1070,696 @@ index 897c8944..bd8cd424 100644
      /// Convert a stored image's base data to RGBA in place, adjusting
      /// byte accounting. All animation composition happens in RGBA;
      /// this is called before the first composition into an image.
+diff --git a/vendor/libghostty-vt/src/terminal/snapshot/kitty.zig b/vendor/libghostty-vt/src/terminal/snapshot/kitty.zig
+index 7368c9f8..f347207b 100644
+--- a/vendor/libghostty-vt/src/terminal/snapshot/kitty.zig
++++ b/vendor/libghostty-vt/src/terminal/snapshot/kitty.zig
+@@ -393,6 +393,7 @@ const Node = TerminalPageList.List.Node;
+ const log = std.log.scoped(.snapshot_kitty);
+
+ /// Errors possible while encoding Kitty graphics records.
++pub const PlanError = Allocator.Error || error{UnmaterializedImage};
+ pub const EncodeError = Allocator.Error || record.Writer.FinishError;
+
+ /// Errors possible while decoding Kitty graphics records.
+@@ -655,7 +656,7 @@ pub const ScreenPlan = struct {
+         alloc: Allocator,
+         screen: *const TerminalScreen,
+         key: TerminalScreenKey,
+-    ) Allocator.Error!?ScreenPlan {
++    ) PlanError!?ScreenPlan {
+         const storage = &screen.kitty_images;
+         if (storage.images.count() == 0 and storage.loading == null) {
+             return null;
+@@ -668,7 +669,13 @@ pub const ScreenPlan = struct {
+         {
+             var it = storage.images.valueIterator();
+             var i: usize = 0;
+-            while (it.next()) |img| : (i += 1) images[i] = img;
++            while (it.next()) |img| : (i += 1) {
++                // Binary snapshots require decoded pixels. A retained source
++                // is neither a pixel payload nor an incoming pending frame.
++                if (img.data == .encoded_png or img.data == .native_file)
++                    return error.UnmaterializedImage;
++                images[i] = img;
++            }
+             std.sort.pdq(*const Image, images, {}, struct {
+                 fn lessThan(_: void, lhs: *const Image, rhs: *const Image) bool {
+                     if (lhs.generation != rhs.generation) {
+@@ -1896,7 +1903,7 @@ pub fn decodePayload(
+             0 => break :ticket null,
+             1 => switch (img.data) {
+                 .pending => |len| len,
+-                .complete => break :ticket null,
++                .complete, .encoded_png, .native_file => break :ticket null,
+             },
+             else => expected: {
+                 const anim = img.animation orelse break :ticket null;
+@@ -2248,6 +2255,17 @@ fn testPlacedTerminal() !Terminal {
+     return t;
+ }
+
++test "experimental PNG retention rejects binary snapshots without decoded pixels" {
++    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
++    var t = try testTerminal(4, 2);
++    defer t.deinit(testing.allocator);
++    t.screens.active.kitty_images.image_limits.preserve_png = true;
++    const png = @embedFile("../kitty/testdata/image-png-none-50x76-2147483647-raw.data");
++    try testCommand(&t, "a=t,f=100,i=1,q=2", png);
++
++    try testing.expectError(error.UnmaterializedImage, testEncode(&t));
++}
++
+ test "golden snapshot with one placed RGBA image" {
+     if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+     var t = try testPlacedTerminal();
+diff --git a/vendor/libghostty-vt/src/terminal/snapshot/snapshot.zig b/vendor/libghostty-vt/src/terminal/snapshot/snapshot.zig
+index 1693e732..5ba401ed 100644
+--- a/vendor/libghostty-vt/src/terminal/snapshot/snapshot.zig
++++ b/vendor/libghostty-vt/src/terminal/snapshot/snapshot.zig
+@@ -29,6 +29,7 @@ pub const Continuation = continuation.Value;
+ pub const EncodeError = terminal.EncodeError ||
+     screen.EncodeError ||
+     history.EncodeError ||
++    kitty.PlanError ||
+     kitty.EncodeError ||
+     checkpoint.EncodeError ||
+     continuation.EncodeError;
+diff --git a/vendor/libghostty-vt/src/terminal/c/abi/aarch64-macos.json b/vendor/libghostty-vt/src/terminal/c/abi/aarch64-macos.json
+index 25c52615..384210e0 100644
+--- a/vendor/libghostty-vt/src/terminal/c/abi/aarch64-macos.json
++++ b/vendor/libghostty-vt/src/terminal/c/abi/aarch64-macos.json
+@@ -631,6 +631,69 @@
+         }
+       }
+     },
++    "GhosttyKittyImageFileBacking": {
++      "kind": "struct",
++      "size": 40,
++      "align": 8,
++      "fields": {
++        "context": {
++          "offset": 0,
++          "size": 8,
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        "identity": {
++          "offset": 8,
++          "size": 8,
++          "type": "u64"
++        },
++        "len": {
++          "offset": 16,
++          "size": 8,
++          "type": "u64"
++        },
++        "read": {
++          "offset": 24,
++          "size": 8,
++          "type": "pointer",
++          "elem": "function",
++          "const": true,
++          "nullable": true
++        },
++        "release": {
++          "offset": 32,
++          "size": 8,
++          "type": "pointer",
++          "elem": "function",
++          "const": true,
++          "nullable": true
++        }
++      }
++    },
++    "GhosttyKittyImageSnapshotFileRequest": {
++      "kind": "struct",
++      "size": 24,
++      "align": 8,
++      "fields": {
++        "size": {
++          "offset": 0,
++          "size": 8,
++          "type": "u64"
++        },
++        "fd": {
++          "offset": 8,
++          "size": 8,
++          "type": "i64"
++        },
++        "expected_len": {
++          "offset": 16,
++          "size": 8,
++          "type": "u64"
++        }
++      }
++    },
+     "GhosttyMimeReader": {
+       "kind": "struct",
+       "size": 16,
+@@ -2706,6 +2769,9 @@
+         "PIXELS": 7,
+         "EXPECTED_LEN": 8,
+         "GENERATION": 9,
++        "ENCODED_PNG": 10,
++        "FILE_CONTEXT": 12,
++        "FILE_IDENTITY": 13,
+         "MAX_VALUE": 2147483647
+       },
+       "keys": {
+@@ -2744,6 +2810,21 @@
+         "GENERATION": {
+           "direction": "out",
+           "type": "u64"
++        },
++        "ENCODED_PNG": {
++          "direction": "out",
++          "type": "GhosttyString"
++        },
++        "FILE_CONTEXT": {
++          "direction": "out",
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        "FILE_IDENTITY": {
++          "direction": "out",
++          "type": "u64"
+         }
+       }
+     },
+@@ -4598,6 +4679,8 @@
+         "XT_CHECKSUM_EXTENSION": 46,
+         "PROGRAM_STATUS": 47,
+         "RESIZE_WINDOW": 48,
++        "KITTY_IMAGE_PRESERVE_PNG": 49,
++        "KITTY_IMAGE_SNAPSHOT_FILE": 50,
+         "MAX_VALUE": 2147483647
+       },
+       "keys": {
+@@ -4794,6 +4877,14 @@
+         "RESIZE_WINDOW": {
+           "direction": "in",
+           "type": "GhosttyTerminalResizeWindowFn"
++        },
++        "KITTY_IMAGE_PRESERVE_PNG": {
++          "direction": "in",
++          "type": "bool"
++        },
++        "KITTY_IMAGE_SNAPSHOT_FILE": {
++          "direction": "in",
++          "type": "GhosttyKittyImageSnapshotFileFn"
+         }
+       }
+     },
+@@ -5369,6 +5460,75 @@
+         "type": "void"
+       }
+     },
++    "GhosttyKittyImageFileReadFn": {
++      "kind": "callback",
++      "size": 8,
++      "align": 8,
++      "params": [
++        {
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        {
++          "type": "pointer",
++          "elem": "u8",
++          "const": false
++        },
++        {
++          "type": "u64"
++        }
++      ],
++      "return": {
++        "type": "bool"
++      }
++    },
++    "GhosttyKittyImageFileReleaseFn": {
++      "kind": "callback",
++      "size": 8,
++      "align": 8,
++      "params": [
++        {
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        }
++      ],
++      "return": {
++        "type": "void"
++      }
++    },
++    "GhosttyKittyImageSnapshotFileFn": {
++      "kind": "callback",
++      "size": 8,
++      "align": 8,
++      "params": [
++        {
++          "type": "GhosttyTerminal"
++        },
++        {
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        {
++          "type": "pointer",
++          "elem": "GhosttyKittyImageSnapshotFileRequest",
++          "const": true
++        },
++        {
++          "type": "pointer",
++          "elem": "GhosttyKittyImageFileBacking",
++          "const": false
++        }
++      ],
++      "return": {
++        "type": "bool"
++      }
++    },
+     "GhosttyMimeReaderFn": {
+       "kind": "callback",
+       "size": 8,
+diff --git a/vendor/libghostty-vt/src/terminal/c/abi/wasm32-freestanding.json b/vendor/libghostty-vt/src/terminal/c/abi/wasm32-freestanding.json
+index 5b5cb74b..ad2d38ea 100644
+--- a/vendor/libghostty-vt/src/terminal/c/abi/wasm32-freestanding.json
++++ b/vendor/libghostty-vt/src/terminal/c/abi/wasm32-freestanding.json
+@@ -631,6 +631,69 @@
+         }
+       }
+     },
++    "GhosttyKittyImageFileBacking": {
++      "kind": "struct",
++      "size": 32,
++      "align": 8,
++      "fields": {
++        "context": {
++          "offset": 0,
++          "size": 4,
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        "identity": {
++          "offset": 8,
++          "size": 8,
++          "type": "u64"
++        },
++        "len": {
++          "offset": 16,
++          "size": 4,
++          "type": "u32"
++        },
++        "read": {
++          "offset": 20,
++          "size": 4,
++          "type": "pointer",
++          "elem": "function",
++          "const": true,
++          "nullable": true
++        },
++        "release": {
++          "offset": 24,
++          "size": 4,
++          "type": "pointer",
++          "elem": "function",
++          "const": true,
++          "nullable": true
++        }
++      }
++    },
++    "GhosttyKittyImageSnapshotFileRequest": {
++      "kind": "struct",
++      "size": 24,
++      "align": 8,
++      "fields": {
++        "size": {
++          "offset": 0,
++          "size": 4,
++          "type": "u32"
++        },
++        "fd": {
++          "offset": 8,
++          "size": 8,
++          "type": "i64"
++        },
++        "expected_len": {
++          "offset": 16,
++          "size": 8,
++          "type": "u64"
++        }
++      }
++    },
+     "GhosttyMimeReader": {
+       "kind": "struct",
+       "size": 8,
+@@ -2706,6 +2769,9 @@
+         "PIXELS": 7,
+         "EXPECTED_LEN": 8,
+         "GENERATION": 9,
++        "ENCODED_PNG": 10,
++        "FILE_CONTEXT": 12,
++        "FILE_IDENTITY": 13,
+         "MAX_VALUE": 2147483647
+       },
+       "keys": {
+@@ -2744,6 +2810,21 @@
+         "GENERATION": {
+           "direction": "out",
+           "type": "u64"
++        },
++        "ENCODED_PNG": {
++          "direction": "out",
++          "type": "GhosttyString"
++        },
++        "FILE_CONTEXT": {
++          "direction": "out",
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        "FILE_IDENTITY": {
++          "direction": "out",
++          "type": "u64"
+         }
+       }
+     },
+@@ -4598,6 +4679,8 @@
+         "XT_CHECKSUM_EXTENSION": 46,
+         "PROGRAM_STATUS": 47,
+         "RESIZE_WINDOW": 48,
++        "KITTY_IMAGE_PRESERVE_PNG": 49,
++        "KITTY_IMAGE_SNAPSHOT_FILE": 50,
+         "MAX_VALUE": 2147483647
+       },
+       "keys": {
+@@ -4794,6 +4877,14 @@
+         "RESIZE_WINDOW": {
+           "direction": "in",
+           "type": "GhosttyTerminalResizeWindowFn"
++        },
++        "KITTY_IMAGE_PRESERVE_PNG": {
++          "direction": "in",
++          "type": "bool"
++        },
++        "KITTY_IMAGE_SNAPSHOT_FILE": {
++          "direction": "in",
++          "type": "GhosttyKittyImageSnapshotFileFn"
+         }
+       }
+     },
+@@ -5369,6 +5460,75 @@
+         "type": "void"
+       }
+     },
++    "GhosttyKittyImageFileReadFn": {
++      "kind": "callback",
++      "size": 4,
++      "align": 4,
++      "params": [
++        {
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        {
++          "type": "pointer",
++          "elem": "u8",
++          "const": false
++        },
++        {
++          "type": "u32"
++        }
++      ],
++      "return": {
++        "type": "bool"
++      }
++    },
++    "GhosttyKittyImageFileReleaseFn": {
++      "kind": "callback",
++      "size": 4,
++      "align": 4,
++      "params": [
++        {
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        }
++      ],
++      "return": {
++        "type": "void"
++      }
++    },
++    "GhosttyKittyImageSnapshotFileFn": {
++      "kind": "callback",
++      "size": 4,
++      "align": 4,
++      "params": [
++        {
++          "type": "GhosttyTerminal"
++        },
++        {
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        {
++          "type": "pointer",
++          "elem": "GhosttyKittyImageSnapshotFileRequest",
++          "const": true
++        },
++        {
++          "type": "pointer",
++          "elem": "GhosttyKittyImageFileBacking",
++          "const": false
++        }
++      ],
++      "return": {
++        "type": "bool"
++      }
++    },
+     "GhosttyMimeReaderFn": {
+       "kind": "callback",
+       "size": 4,
+diff --git a/vendor/libghostty-vt/src/terminal/c/abi/x86_64-linux-gnu.json b/vendor/libghostty-vt/src/terminal/c/abi/x86_64-linux-gnu.json
+index 9ca95d38..68390d4a 100644
+--- a/vendor/libghostty-vt/src/terminal/c/abi/x86_64-linux-gnu.json
++++ b/vendor/libghostty-vt/src/terminal/c/abi/x86_64-linux-gnu.json
+@@ -631,6 +631,69 @@
+         }
+       }
+     },
++    "GhosttyKittyImageFileBacking": {
++      "kind": "struct",
++      "size": 40,
++      "align": 8,
++      "fields": {
++        "context": {
++          "offset": 0,
++          "size": 8,
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        "identity": {
++          "offset": 8,
++          "size": 8,
++          "type": "u64"
++        },
++        "len": {
++          "offset": 16,
++          "size": 8,
++          "type": "u64"
++        },
++        "read": {
++          "offset": 24,
++          "size": 8,
++          "type": "pointer",
++          "elem": "function",
++          "const": true,
++          "nullable": true
++        },
++        "release": {
++          "offset": 32,
++          "size": 8,
++          "type": "pointer",
++          "elem": "function",
++          "const": true,
++          "nullable": true
++        }
++      }
++    },
++    "GhosttyKittyImageSnapshotFileRequest": {
++      "kind": "struct",
++      "size": 24,
++      "align": 8,
++      "fields": {
++        "size": {
++          "offset": 0,
++          "size": 8,
++          "type": "u64"
++        },
++        "fd": {
++          "offset": 8,
++          "size": 8,
++          "type": "i64"
++        },
++        "expected_len": {
++          "offset": 16,
++          "size": 8,
++          "type": "u64"
++        }
++      }
++    },
+     "GhosttyMimeReader": {
+       "kind": "struct",
+       "size": 16,
+@@ -2706,6 +2769,9 @@
+         "PIXELS": 7,
+         "EXPECTED_LEN": 8,
+         "GENERATION": 9,
++        "ENCODED_PNG": 10,
++        "FILE_CONTEXT": 12,
++        "FILE_IDENTITY": 13,
+         "MAX_VALUE": 2147483647
+       },
+       "keys": {
+@@ -2744,6 +2810,21 @@
+         "GENERATION": {
+           "direction": "out",
+           "type": "u64"
++        },
++        "ENCODED_PNG": {
++          "direction": "out",
++          "type": "GhosttyString"
++        },
++        "FILE_CONTEXT": {
++          "direction": "out",
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        "FILE_IDENTITY": {
++          "direction": "out",
++          "type": "u64"
+         }
+       }
+     },
+@@ -4598,6 +4679,8 @@
+         "XT_CHECKSUM_EXTENSION": 46,
+         "PROGRAM_STATUS": 47,
+         "RESIZE_WINDOW": 48,
++        "KITTY_IMAGE_PRESERVE_PNG": 49,
++        "KITTY_IMAGE_SNAPSHOT_FILE": 50,
+         "MAX_VALUE": 2147483647
+       },
+       "keys": {
+@@ -4794,6 +4877,14 @@
+         "RESIZE_WINDOW": {
+           "direction": "in",
+           "type": "GhosttyTerminalResizeWindowFn"
++        },
++        "KITTY_IMAGE_PRESERVE_PNG": {
++          "direction": "in",
++          "type": "bool"
++        },
++        "KITTY_IMAGE_SNAPSHOT_FILE": {
++          "direction": "in",
++          "type": "GhosttyKittyImageSnapshotFileFn"
+         }
+       }
+     },
+@@ -5369,6 +5460,75 @@
+         "type": "void"
+       }
+     },
++    "GhosttyKittyImageFileReadFn": {
++      "kind": "callback",
++      "size": 8,
++      "align": 8,
++      "params": [
++        {
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        {
++          "type": "pointer",
++          "elem": "u8",
++          "const": false
++        },
++        {
++          "type": "u64"
++        }
++      ],
++      "return": {
++        "type": "bool"
++      }
++    },
++    "GhosttyKittyImageFileReleaseFn": {
++      "kind": "callback",
++      "size": 8,
++      "align": 8,
++      "params": [
++        {
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        }
++      ],
++      "return": {
++        "type": "void"
++      }
++    },
++    "GhosttyKittyImageSnapshotFileFn": {
++      "kind": "callback",
++      "size": 8,
++      "align": 8,
++      "params": [
++        {
++          "type": "GhosttyTerminal"
++        },
++        {
++          "type": "pointer",
++          "elem": "opaque",
++          "const": false,
++          "nullable": true
++        },
++        {
++          "type": "pointer",
++          "elem": "GhosttyKittyImageSnapshotFileRequest",
++          "const": true
++        },
++        {
++          "type": "pointer",
++          "elem": "GhosttyKittyImageFileBacking",
++          "const": false
++        }
++      ],
++      "return": {
++        "type": "bool"
++      }
++    },
+     "GhosttyMimeReaderFn": {
+       "kind": "callback",
+       "size": 8,

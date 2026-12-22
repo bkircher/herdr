@@ -45,7 +45,7 @@ def require_clean_checkout(repo: Path) -> None:
 
 def ensure_dist_archive(source_repo: Path) -> Path:
     require_clean_checkout(source_repo)
-    head = git_head(source_repo)[:9]
+    head = git_head(source_repo)
     subprocess.run(
         ["zig", "build", "dist", "-Demit-lib-vt", "-Doptimize=ReleaseFast"],
         cwd=source_repo,
@@ -53,12 +53,25 @@ def ensure_dist_archive(source_repo: Path) -> Path:
     )
     require_clean_checkout(source_repo)
     dist_dir = source_repo / "zig-out" / "dist"
-    archives = sorted(dist_dir.glob(f"libghostty-vt-*+{head}.tar.gz"))
+    # libghostty-vt no longer includes the commit in the archive name.
+    # git archive records the full commit in the global PAX comment.
+    archives = []
+    for archive in dist_dir.glob("libghostty-vt-*.tar.gz"):
+        if archive.name.endswith("-deps.tar.gz"):
+            continue
+        try:
+            with tarfile.open(archive, "r:gz") as tar:
+                if tar.pax_headers.get("comment") == head:
+                    archives.append(archive)
+        except tarfile.ReadError:
+            continue
     if not archives:
         raise FileNotFoundError(
             f"no libghostty-vt dist archive for HEAD {head} found in {dist_dir}"
         )
-    return archives[-1]
+    if len(archives) > 1:
+        raise ValueError(f"multiple libghostty-vt archives for HEAD {head} in {dist_dir}")
+    return archives[0]
 
 
 def vendor_libghostty_vt(source_repo: Path, destination: Path) -> VendorMetadata:

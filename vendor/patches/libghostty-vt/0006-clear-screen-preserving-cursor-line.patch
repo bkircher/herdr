@@ -1,11 +1,11 @@
 diff --git a/vendor/libghostty-vt/include/ghostty/vt/terminal.h b/vendor/libghostty-vt/include/ghostty/vt/terminal.h
-index ad5eec54..81f9ebd0 100644
+index 6a27446c..e311d00f 100644
 --- a/vendor/libghostty-vt/include/ghostty/vt/terminal.h
 +++ b/vendor/libghostty-vt/include/ghostty/vt/terminal.h
-@@ -2007,6 +2007,14 @@ GHOSTTY_API void ghostty_terminal_free(GhosttyTerminal terminal);
+@@ -3178,6 +3178,14 @@ GHOSTTY_API void ghostty_terminal_free(GhosttyTerminal terminal);
   */
  GHOSTTY_API void ghostty_terminal_reset(GhosttyTerminal terminal);
- 
+
 +/**
 + * Clear screen and history, retaining the cursor's soft-wrapped active line.
 + * Does not alter the VT parser or write to the child process. Returns false
@@ -18,10 +18,10 @@ index ad5eec54..81f9ebd0 100644
   * Resize the terminal to the given dimensions.
   *
 diff --git a/vendor/libghostty-vt/src/lib_vt.zig b/vendor/libghostty-vt/src/lib_vt.zig
-index 48536568..05bc0baa 100644
+index 2e7bdcd0..8f6c45b3 100644
 --- a/vendor/libghostty-vt/src/lib_vt.zig
 +++ b/vendor/libghostty-vt/src/lib_vt.zig
-@@ -317,6 +317,7 @@ comptime {
+@@ -314,6 +314,7 @@ comptime {
          @export(&c.terminal_new, .{ .name = "ghostty_terminal_new" });
          @export(&c.terminal_free, .{ .name = "ghostty_terminal_free" });
          @export(&c.terminal_reset, .{ .name = "ghostty_terminal_reset" });
@@ -30,10 +30,10 @@ index 48536568..05bc0baa 100644
          @export(&c.terminal_set, .{ .name = "ghostty_terminal_set" });
          @export(&c.terminal_vt_write, .{ .name = "ghostty_terminal_vt_write" });
 diff --git a/vendor/libghostty-vt/src/terminal/c/main.zig b/vendor/libghostty-vt/src/terminal/c/main.zig
-index 0ba1224a..5ac299ab 100644
+index 6761a26a..56c29c52 100644
 --- a/vendor/libghostty-vt/src/terminal/c/main.zig
 +++ b/vendor/libghostty-vt/src/terminal/c/main.zig
-@@ -183,6 +183,7 @@ pub const sys_set = sys.set;
+@@ -197,6 +197,7 @@ pub const sys_set = sys.set;
  pub const terminal_new = terminal.new;
  pub const terminal_free = terminal.free;
  pub const terminal_reset = terminal.reset;
@@ -42,13 +42,13 @@ index 0ba1224a..5ac299ab 100644
  pub const terminal_set = terminal.set;
  pub const terminal_vt_write = terminal.vt_write;
 diff --git a/vendor/libghostty-vt/src/terminal/c/terminal.zig b/vendor/libghostty-vt/src/terminal/c/terminal.zig
-index 73097573..91bbe310 100644
+index dc810f3d..6c5a9ff2 100644
 --- a/vendor/libghostty-vt/src/terminal/c/terminal.zig
 +++ b/vendor/libghostty-vt/src/terminal/c/terminal.zig
-@@ -1504,6 +1504,40 @@ pub fn reset(terminal_: Terminal) callconv(lib.calling_conv) void {
-     t.fullReset();
+@@ -1872,6 +1872,40 @@ pub fn reset(terminal_: Terminal) callconv(lib.calling_conv) void {
+     if (sync) Effects.renderHoldTrampoline(&wrapper.stream.handler, false);
  }
- 
+
 +/// Clear output without feeding synthetic bytes into the child's VT stream.
 +pub fn clearScreen(terminal_: Terminal) callconv(lib.calling_conv) bool {
 +    const t: *ZigTerminal = (terminal_ orelse return false).terminal;
@@ -85,4 +85,16 @@ index 73097573..91bbe310 100644
 +
  /// C: GhosttyKittyGraphics
  pub const KittyGraphics = kitty_gfx_c.KittyGraphics;
- 
+
+diff --git a/vendor/libghostty-vt/src/terminal/c/abi/symbols.txt b/vendor/libghostty-vt/src/terminal/c/abi/symbols.txt
+index 8b28785d..6edba206 100644
+--- a/vendor/libghostty-vt/src/terminal/c/abi/symbols.txt
++++ b/vendor/libghostty-vt/src/terminal/c/abi/symbols.txt
+@@ -171,6 +171,7 @@ ghostty_style_default
+ ghostty_style_is_default
+ ghostty_sys_log_stderr
+ ghostty_sys_set
++ghostty_terminal_clear_screen
+ ghostty_terminal_compress
+ ghostty_terminal_compression_activity
+ ghostty_terminal_continuation_alloc

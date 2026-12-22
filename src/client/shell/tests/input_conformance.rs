@@ -194,10 +194,10 @@ impl Oracle {
         let mut terminal = ghostty::Terminal::new(80, 24, 0).expect("terminal");
         terminal.write(app_output);
         let mut encoder = ghostty::KeyEncoder::new().expect("encoder");
-        encoder.set_from_terminal(&terminal);
+        encoder.set_from_terminal(&terminal).unwrap();
         // Keystrokes here carry an interpreted Alt, as on Linux; keep the oracle
         // identical on macOS, where libghostty would otherwise treat Option as text.
-        encoder.set_macos_option_as_alt(true);
+        encoder.set_macos_option_as_alt(true).unwrap();
         Self {
             _terminal: terminal,
             encoder,
@@ -215,17 +215,17 @@ impl Oracle {
 
     fn encode(&mut self, def: KeyDef, mods: u16, action: ffi::GhosttyKeyAction) -> Vec<u8> {
         let mut event = ghostty::KeyEvent::new().expect("key event");
-        event.set_key(def.key);
-        event.set_mods(mods);
-        event.set_action(action);
+        event.set_key(def.key).unwrap();
+        event.set_mods(mods).unwrap();
+        event.set_action(action).unwrap();
         let utf8;
         if let Some((base, shifted)) = def.text {
             let shift = mods & ghostty::MOD_SHIFT != 0;
             utf8 = if shift { shifted } else { base }.to_string();
-            event.set_utf8(&utf8);
-            event.set_unshifted_codepoint(base as u32);
+            event.set_utf8(&utf8).unwrap();
+            event.set_unshifted_codepoint(base as u32).unwrap();
             if shift && shifted != base {
-                event.set_consumed_mods(ghostty::MOD_SHIFT);
+                event.set_consumed_mods(ghostty::MOD_SHIFT).unwrap();
             }
         }
         self.encoder.encode(&event).expect("encode")
@@ -845,8 +845,10 @@ impl MouseOracle {
         let mut terminal = ghostty::Terminal::new(cols, rows, 0).expect("terminal");
         terminal.write(app_output);
         let mut encoder = ghostty::MouseEncoder::new().expect("encoder");
-        encoder.set_from_terminal(&terminal);
-        encoder.set_size(u32::from(cols), u32::from(rows), 1, 1);
+        encoder.set_from_terminal(&terminal).unwrap();
+        encoder
+            .set_size(u32::from(cols), u32::from(rows), 1, 1)
+            .unwrap();
         Self {
             _terminal: terminal,
             encoder,
@@ -855,13 +857,15 @@ impl MouseOracle {
 
     fn encode(&mut self, step: MouseStep, mods: u16, column: u16, row: u16) -> Vec<u8> {
         let mut event = ghostty::MouseEvent::new().expect("mouse event");
-        event.set_action(step.action);
+        event.set_action(step.action).unwrap();
         match step.button {
-            Some(button) => event.set_button(button),
-            None => event.clear_button(),
+            Some(button) => event.set_button(button).unwrap(),
+            None => event.clear_button().unwrap(),
         }
-        event.set_mods(mods);
-        event.set_position(f32::from(column), f32::from(row));
+        event.set_mods(mods).unwrap();
+        event
+            .set_position(f32::from(column), f32::from(row))
+            .unwrap();
         self.encoder.encode(&event).expect("encode mouse")
     }
 }

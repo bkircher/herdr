@@ -19,17 +19,19 @@ pub(super) fn ghostty_key_event_from_terminal_key(
         return None;
     }
     let mut event = crate::ghostty::KeyEvent::new().ok()?;
-    event.set_action(match key.kind {
-        crossterm::event::KeyEventKind::Press => {
-            crate::ghostty::ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS
-        }
-        crossterm::event::KeyEventKind::Release => {
-            crate::ghostty::ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_RELEASE
-        }
-        crossterm::event::KeyEventKind::Repeat => {
-            crate::ghostty::ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_REPEAT
-        }
-    });
+    event
+        .set_action(match key.kind {
+            crossterm::event::KeyEventKind::Press => {
+                crate::ghostty::ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS
+            }
+            crossterm::event::KeyEventKind::Release => {
+                crate::ghostty::ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_RELEASE
+            }
+            crossterm::event::KeyEventKind::Repeat => {
+                crate::ghostty::ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_REPEAT
+            }
+        })
+        .ok()?;
     let mut mods = ghostty_mods_from_key_modifiers(key.modifiers);
     match key.code {
         KeyCode::Char(c) => {
@@ -41,11 +43,13 @@ pub(super) fn ghostty_key_event_from_terminal_key(
             if base != c {
                 mods |= crate::ghostty::MOD_SHIFT;
             }
-            event.set_key(
-                ghostty_key_from_char(base)
-                    .unwrap_or(crate::ghostty::ffi::GhosttyKey_GHOSTTY_KEY_UNIDENTIFIED),
-            );
-            event.set_unshifted_codepoint(base as u32);
+            event
+                .set_key(
+                    ghostty_key_from_char(base)
+                        .unwrap_or(crate::ghostty::ffi::GhosttyKey_GHOSTTY_KEY_UNIDENTIFIED),
+                )
+                .ok()?;
+            event.set_unshifted_codepoint(base as u32).ok()?;
             let shifted = mods & crate::ghostty::MOD_SHIFT != 0;
             if let Some(text) = key_text(key, base, shifted) {
                 // Text the host reported with Shift held already includes Shift
@@ -61,7 +65,7 @@ pub(super) fn ghostty_key_event_from_terminal_key(
                 if shifted
                     && (!text.starts_with(base) || reported_shifted_text || given_shifted_char)
                 {
-                    event.set_consumed_mods(crate::ghostty::MOD_SHIFT);
+                    event.set_consumed_mods(crate::ghostty::MOD_SHIFT).ok()?;
                 }
                 // Legacy Alt prefixes the produced text, but libghostty on macOS
                 // prefixes the unshifted codepoint for non-ASCII text (it
@@ -72,21 +76,23 @@ pub(super) fn ghostty_key_event_from_terminal_key(
                     && !key.modifiers.contains(KeyModifiers::CONTROL)
                 {
                     if let Some(produced) = single_char(&text).filter(|c| !c.is_ascii()) {
-                        event.set_unshifted_codepoint(produced as u32);
+                        event.set_unshifted_codepoint(produced as u32).ok()?;
                     }
                 }
-                event.set_utf8(&text);
+                event.set_utf8(&text).ok()?;
             }
         }
         KeyCode::BackTab => {
             // Ghostty represents backtab as Tab with Shift rather than a distinct key.
             mods |= crate::ghostty::MOD_SHIFT;
-            event.set_key(crate::ghostty::ffi::GhosttyKey_GHOSTTY_KEY_TAB);
+            event
+                .set_key(crate::ghostty::ffi::GhosttyKey_GHOSTTY_KEY_TAB)
+                .ok()?;
         }
-        code => event.set_key(ghostty_key_from_key_code(code)?),
+        code => event.set_key(ghostty_key_from_key_code(code)?).ok()?,
     }
-    event.set_mods(mods);
-    event.set_composing(key.is_windows_dead_key());
+    event.set_mods(mods).ok()?;
+    event.set_composing(key.is_windows_dead_key()).ok()?;
 
     Some(event)
 }
@@ -98,8 +104,12 @@ pub(super) fn configure_key_encoder(
     encoder: &mut crate::ghostty::KeyEncoder,
     terminal: &crate::ghostty::Terminal,
 ) {
-    encoder.set_from_terminal(terminal);
-    encoder.set_macos_option_as_alt(true);
+    if let Err(err) = encoder
+        .set_from_terminal(terminal)
+        .and_then(|_| encoder.set_macos_option_as_alt(true))
+    {
+        tracing::warn!(%err, "failed to configure the terminal key encoder");
+    }
 }
 
 /// Exception table for panes that negotiated no keyboard protocol. Ghostty sends
@@ -216,7 +226,7 @@ pub(super) fn ghostty_mouse_encoder_for_terminal(
     position: crate::input::mouse::Position,
 ) -> Option<(crate::ghostty::MouseEncoder, (f32, f32))> {
     let mut encoder = crate::ghostty::MouseEncoder::new().ok()?;
-    encoder.set_from_terminal(terminal);
+    encoder.set_from_terminal(terminal).ok()?;
     let cols = terminal.cols().ok()? as u32;
     let rows = terminal.rows().ok()? as u32;
     let sgr_pixels = terminal
@@ -228,15 +238,19 @@ pub(super) fn ghostty_mouse_encoder_for_terminal(
             let height_px = terminal.height_px().ok()?;
             let x = cell_center_px(u32::from(column), cols, width_px)?;
             let y = cell_center_px(u32::from(row), rows, height_px)?;
-            encoder.set_format(crate::ghostty::MOUSE_FORMAT_SGR_PIXELS);
-            encoder.set_size(width_px, height_px, width_px / cols, height_px / rows);
+            encoder
+                .set_format(crate::ghostty::MOUSE_FORMAT_SGR_PIXELS)
+                .ok()?;
+            encoder
+                .set_size(width_px, height_px, width_px / cols, height_px / rows)
+                .ok()?;
             (x as f32, y as f32)
         }
         crate::input::mouse::Position::Cell { column, row } => {
             if cols == 0 || rows == 0 {
                 return None;
             }
-            encoder.set_size(cols, rows, 1, 1);
+            encoder.set_size(cols, rows, 1, 1).ok()?;
             (f32::from(column), f32::from(row))
         }
         crate::input::mouse::Position::Pixels { x, y } => {
@@ -246,9 +260,13 @@ pub(super) fn ghostty_mouse_encoder_for_terminal(
                 return None;
             }
             if sgr_pixels {
-                encoder.set_format(crate::ghostty::MOUSE_FORMAT_SGR_PIXELS);
+                encoder
+                    .set_format(crate::ghostty::MOUSE_FORMAT_SGR_PIXELS)
+                    .ok()?;
             }
-            encoder.set_size(width_px, height_px, width_px / cols, height_px / rows);
+            encoder
+                .set_size(width_px, height_px, width_px / cols, height_px / rows)
+                .ok()?;
             (x as f32, y as f32)
         }
     };
@@ -310,14 +328,16 @@ pub(super) fn ghostty_mouse_event_from_button_kind(
         ),
         _ => return None,
     };
-    event.set_action(action);
+    event.set_action(action).ok()?;
     if let Some(button) = button {
-        event.set_button(button);
+        event.set_button(button).ok()?;
     } else {
-        event.clear_button();
+        event.clear_button().ok()?;
     }
-    event.set_mods(ghostty_mods_from_key_modifiers(modifiers));
-    event.set_position(column as f32, row as f32);
+    event
+        .set_mods(ghostty_mods_from_key_modifiers(modifiers))
+        .ok()?;
+    event.set_position(column as f32, row as f32).ok()?;
     Some(event)
 }
 
@@ -332,10 +352,12 @@ pub(super) fn ghostty_mouse_event_from_motion_kind(
     }
 
     let mut event = crate::ghostty::MouseEvent::new().ok()?;
-    event.set_action(crate::ghostty::MOUSE_ACTION_MOTION);
-    event.clear_button();
-    event.set_mods(ghostty_mods_from_key_modifiers(modifiers));
-    event.set_position(column as f32, row as f32);
+    event.set_action(crate::ghostty::MOUSE_ACTION_MOTION).ok()?;
+    event.clear_button().ok()?;
+    event
+        .set_mods(ghostty_mods_from_key_modifiers(modifiers))
+        .ok()?;
+    event.set_position(column as f32, row as f32).ok()?;
     Some(event)
 }
 
@@ -346,7 +368,7 @@ pub(super) fn ghostty_mouse_event_from_wheel_kind(
     modifiers: crossterm::event::KeyModifiers,
 ) -> Option<crate::ghostty::MouseEvent> {
     let mut event = crate::ghostty::MouseEvent::new().ok()?;
-    event.set_action(crate::ghostty::MOUSE_ACTION_PRESS);
+    event.set_action(crate::ghostty::MOUSE_ACTION_PRESS).ok()?;
     let button = match kind {
         crossterm::event::MouseEventKind::ScrollUp => crate::ghostty::MOUSE_BUTTON_WHEEL_UP,
         crossterm::event::MouseEventKind::ScrollDown => crate::ghostty::MOUSE_BUTTON_WHEEL_DOWN,
@@ -354,9 +376,11 @@ pub(super) fn ghostty_mouse_event_from_wheel_kind(
         crossterm::event::MouseEventKind::ScrollRight => crate::ghostty::MOUSE_BUTTON_WHEEL_RIGHT,
         _ => return None,
     };
-    event.set_button(button);
-    event.set_mods(ghostty_mods_from_key_modifiers(modifiers));
-    event.set_position(column as f32, row as f32);
+    event.set_button(button).ok()?;
+    event
+        .set_mods(ghostty_mods_from_key_modifiers(modifiers))
+        .ok()?;
+    event.set_position(column as f32, row as f32).ok()?;
     Some(event)
 }
 

@@ -147,7 +147,9 @@ This downloads the SDK directly from Microsoft; no Windows machine is required.
 The SDK and Zig libc configuration live at `~/.local/share/herdr/windows-cross/`,
 shared by worktrees. `just windows-lint` and the Windows stage of `just check`
 use this configuration automatically. To use another SDK, set
-`LIBGHOSTTY_VT_WINDOWS_LIBC` to its Zig libc configuration file.
+`LIBGHOSTTY_VT_WINDOWS_LIBC` to its Zig libc configuration file. For an existing
+Zig 0.16 Windows configuration, append an empty `darwin_sdk_dir=` line for
+Zig 0.17. The old `gcc_dir=` spelling is still accepted.
 Setup accepts `--accept-license` for explicit noninteractive license acceptance;
 normal checks never download the SDK. Native Windows builds auto-detect their
 installed SDK. Native Linux/macOS builds do not need the Windows SDK.
@@ -185,8 +187,8 @@ Before validating a fix on Windows, sync or apply the Linux worktree changes
 into `C:\work\repo`, then run the needed Windows build or test commands there.
 Reuse the shared Rust caches under `C:\Users\herdr\.cargo` and
 `C:\Users\herdr\.rustup`. Do not use WSL on the VM. The VM may have a newer
-Zig on `PATH`; Herdr currently requires Zig 0.16.0, so set
-`$env:ZIG = "C:\Users\herdr\zig-0.16.0\zig.exe"` before running Cargo commands
+Zig on `PATH`; Herdr currently requires Zig 0.17.1, so set
+`$env:ZIG = "C:\Users\herdr\zig-0.17.1\zig.exe"` before running Cargo commands
 that build the vendored libghostty-vt.
 
 After validation, leave `C:\work\repo` clean. Remove temporary files and delete

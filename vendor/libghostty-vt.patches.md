@@ -4,44 +4,9 @@ This file tracks intentional local changes applied on top of the vendored
 `libghostty-vt` source. Remove a patch only when the vendored source commit
 contains the upstream behavior and the listed verification still passes.
 
-## 0002 expose modifyOtherKeys mode through terminal data
-
-status: active
-
-patch: `vendor/patches/libghostty-vt/0002-expose-modify-other-keys-mode.patch`
-
-herdr issue: none; fixes the performance regression exposed by
-https://github.com/herdrdev/herdr/pull/2303
-
-upstream discussion: not opened
-
-upstream pr: not opened
-
-vendored base: `44f2a44df7e8c4a0c6df3f7d872ef3d7ead88e51`
-
-local files:
-
-- `vendor/libghostty-vt/include/ghostty/vt/terminal.h`
-- `vendor/libghostty-vt/src/terminal/c/terminal.zig`
-
-reason: Herdr must know whether xterm modifyOtherKeys mode 2 is active to
-request printable key releases from the outer terminal. The formatter API can
-recover this fact only by formatting the active screen and scrollback. A typed
-terminal-data query exposes the authoritative scalar without formatting or
-allocation. The local query uses value 41; upstream now owns the previous
-local value 33 for VT processing errors.
-
-remove when: the vendored source exposes an equivalent scalar query for
-modifyOtherKeys mode 2 and Herdr can use it without this patch.
-
-verification:
-
-```sh
-just test-one modify_other_keys
-just test-one host_report_all_supplies_printable_releases_for_event_type_only_panes
-just maintenance-test
-just ui-hot-path-architecture-test
-```
+As of `vt-1.1.0`, Herdr reads modifyOtherKeys mode 2 directly through
+`GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2`. This replaces patch 0002
+without formatting the screen or scrollback.
 
 The former grapheme-default patch is replaced by upstream's public
 `GHOSTTY_TERMINAL_OPT_MODE_DEFAULT` API. Herdr configures mode 2027 through that
@@ -60,7 +25,7 @@ upstream discussion: not opened
 
 upstream pr: not opened
 
-vendored base: `44f2a44df7e8c4a0c6df3f7d872ef3d7ead88e51`
+vendored base: `58deb5fb92503433c9da25047f9e7932b0ef1a2c`
 
 local files:
 
@@ -69,9 +34,10 @@ local files:
 
 reason: Wuffs now needs MSVC libc headers when targeting Windows. Zig's
 `--libc` configuration reaches C compilation, but the translate-c dependency
-requires its own explicit configuration. Forward the same file so cross-builds
-can use an actual Windows SDK instead of changing the target ABI or skipping
-compilation. Native builds without a libc override are unchanged.
+requires its own explicit configuration. Zig 0.17 no longer exposes
+`b.libc_file`; pass Herdr's `LIBGHOSTTY_VT_WINDOWS_LIBC` override to the Wuffs
+translator as a direct path. Upstream's MSVC DLL link fix does not configure
+translate-c. Native builds without a libc override are unchanged.
 
 The no-libc Wuffs module also exports hidden weak calloc/free stubs. On hosted
 Linux with SIMD disabled, those definitions override the Rust executable's
@@ -103,7 +69,7 @@ upstream discussion: not opened
 upstream pr: not opened; related merged PR https://github.com/ghostty-org/ghostty/pull/10132
 implements URL selection in the application layer, not the libghostty C API.
 
-vendored base: `44f2a44df7e8c4a0c6df3f7d872ef3d7ead88e51`
+vendored base: `58deb5fb92503433c9da25047f9e7932b0ef1a2c`
 
 local files:
 
@@ -112,12 +78,13 @@ local files:
 - `vendor/libghostty-vt/src/terminal/Screen.zig`
 - `vendor/libghostty-vt/src/terminal/c/main.zig`
 - `vendor/libghostty-vt/src/terminal/c/selection.zig`
+- `vendor/libghostty-vt/src/terminal/c/abi/symbols.txt`
 
 reason: Ctrl+click must resolve a wrapped token beyond the visible viewport
 without scanning an arbitrarily long logical line. The new, opt-in API shares
 one cell-inspection budget across both directions and returns no selection on
-exhaustion, never a truncated link. Its scan skips wide-character spacer cells.
-The existing word-selection functions and option layouts remain unchanged;
+exhaustion, never a truncated link. It uses upstream's wrap and wide-character
+spacer handling. The existing word-selection API remains unbounded;
 only Herdr's link activation uses the new function.
 
 remove when: upstream provides an equivalent bounded, wrap-aware selection API
@@ -145,7 +112,7 @@ upstream discussion: not opened
 
 upstream pr: not opened
 
-vendored base: `44f2a44df7e8c4a0c6df3f7d872ef3d7ead88e51`
+vendored base: `58deb5fb92503433c9da25047f9e7932b0ef1a2c`
 
 local files:
 
@@ -153,6 +120,7 @@ local files:
 - `vendor/libghostty-vt/src/lib_vt.zig`
 - `vendor/libghostty-vt/src/terminal/c/main.zig`
 - `vendor/libghostty-vt/src/terminal/c/terminal.zig`
+- `vendor/libghostty-vt/src/terminal/c/abi/symbols.txt`
 
 reason: Herdr needs an explicit screen/history clear that preserves the cursor's
 visible soft-wrapped line without writing to the child or interrupting a partial
@@ -183,7 +151,7 @@ upstream discussion: not opened
 
 upstream pr: not opened
 
-vendored base: `44f2a44df7e8c4a0c6df3f7d872ef3d7ead88e51`
+vendored base: `58deb5fb92503433c9da25047f9e7932b0ef1a2c`
 
 local files:
 
@@ -191,16 +159,24 @@ local files:
 - `vendor/libghostty-vt/include/ghostty/vt/kitty_graphics.h`
 - `vendor/libghostty-vt/src/terminal/c/terminal.zig`
 - `vendor/libghostty-vt/src/terminal/c/kitty_graphics.zig`
+- `vendor/libghostty-vt/src/terminal/c/types.zig`
+- `vendor/libghostty-vt/src/terminal/c/abi/aarch64-macos.json`
+- `vendor/libghostty-vt/src/terminal/c/abi/wasm32-freestanding.json`
+- `vendor/libghostty-vt/src/terminal/c/abi/x86_64-linux-gnu.json`
 - `vendor/libghostty-vt/src/terminal/kitty/graphics_image.zig`
 - `vendor/libghostty-vt/src/terminal/kitty/graphics_exec.zig`
 - `vendor/libghostty-vt/src/terminal/kitty/graphics_storage.zig`
+- `vendor/libghostty-vt/src/terminal/snapshot/kitty.zig`
+- `vendor/libghostty-vt/src/terminal/snapshot/snapshot.zig`
 
 reason: An explicitly enabled embedding mode retains structurally validated,
 quiet PNG uploads as encoded bytes, avoiding pixel decoding before forwarding
-through a multiplexer. The existing raw getters retain their meaning; separate
-getters expose retained PNG bytes. Queries and response-bearing uploads retain
-full validation, and animation operations materialize pixels transactionally.
-Storage reserves both encoded bytes and expected decoded size.
+through a multiplexer. The PIXELS and EXPECTED_LEN getters retain their
+meaning; ENCODED_PNG returns a separate borrowed GhosttyString. Queries,
+response-bearing uploads and zlib-compressed images keep upstream's full
+validation. Animation operations materialize pixels transactionally. Storage
+reserves both encoded bytes and expected decoded size. The private terminal
+options use 49 and 50; upstream now uses the old values 40 and 41.
 
 This is default-off and experimental: CRC-valid corrupt compressed pixels may
 be rejected later than in normal mode, including after placement. Quiet mode
@@ -210,9 +186,12 @@ tests; production PNG uploads retain full decoding and validation.
 
 A separate default-off snapshot callback retains host-owned immutable raw RGBA
 file backing before reading pixels. Herdr installs this callback automatically
-on Linux, using same-filesystem CoW snapshots. It never retains a mutable producer pathname. Unsupported snapshots
-use the original loader; animation materializes pixels transactionally. Backing
-ownership and bounded reads are explicit in the embedding ABI.
+on Linux, using same-filesystem CoW snapshots. It never retains a mutable
+producer pathname. Unsupported snapshots use the original loader; animation
+materializes pixels transactionally. Backing ownership and bounded reads are
+explicit in the embedding ABI. Binary snapshot
+encoding rejects unmaterialized backing rather than serializing it as pixels
+or losing data. A pending snapshot payload cannot replace a retained source.
 
 remove when: upstream provides an equivalent opt-in owned encoded-image
 representation and immutable host-backed raw sources with bounded storage,
@@ -225,7 +204,8 @@ just test-one native_source
 just test-one png_forward_tests
 just test-one kitty_png_replacement
 just test-one kitty_file_image_survives
-(cd vendor/libghostty-vt && zig build test-lib-vt -Dtest-filter='experimental PNG')
+(cd vendor/libghostty-vt && zig build test-lib-vt -Dtest-filter='experimental PNG' -Dtest-filter='zlib' -Dtest-filter='native file' -Dtest-filter='C header')
+(cd vendor/libghostty-vt && zig build test-lib-vt-abi)
 just check
 ```
 
@@ -241,7 +221,7 @@ upstream discussion: not opened
 
 upstream pr: not opened
 
-vendored base: `44f2a44df7e8c4a0c6df3f7d872ef3d7ead88e51`
+vendored base: `58deb5fb92503433c9da25047f9e7932b0ef1a2c`
 
 local files:
 
@@ -252,9 +232,8 @@ non-default style are active can grow that page. Growth replaces the page,
 re-adds the same heap hyperlink, and frees it. The outer move then clears
 the pointer without clearing the id that replacement just installed, so
 `endHyperlink` dereferences null and the server dies. The same sequence is
-still present on upstream main (`cursorChangePin` around line 1606 and
-`cursorPageReplaced` around line 706 at 22fa134a0). This is not the one-row
-scrollback prune fixed by 65ff54c67.
+still present in `cursorChangePin` and `cursorPageReplaced` at vt-1.1.0.
+This is not the one-row scrollback prune fixed by 65ff54c67.
 
 The same function also crashes when style migration hits the maximum style
 capacity: the page split moves the cursor again, and the nested pin change

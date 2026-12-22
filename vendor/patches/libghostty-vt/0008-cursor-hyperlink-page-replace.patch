@@ -1,10 +1,10 @@
 diff --git a/vendor/libghostty-vt/src/terminal/Screen.zig b/vendor/libghostty-vt/src/terminal/Screen.zig
-index d0d2b929..70b92124 100644
+index 9a19da8b..ce05acf4 100644
 --- a/vendor/libghostty-vt/src/terminal/Screen.zig
 +++ b/vendor/libghostty-vt/src/terminal/Screen.zig
-@@ -1518,7 +1518,8 @@ inline fn cursorChangePin(self: *Screen, new: Pin) void {
+@@ -1617,7 +1617,8 @@ inline fn cursorChangePin(self: *Screen, new: Pin) void {
      }
- 
+
      // If we have a hyperlink then we need to release it from the old page.
 -    if (self.cursor.hyperlink != null) {
 +    // A zero id means an outer pin change already released it.
@@ -12,10 +12,10 @@ index d0d2b929..70b92124 100644
          const old_page: *Page = self.cursor.page_pin.node.page();
          old_page.hyperlink_set.release(old_page.memory, self.cursor.hyperlink_id);
          // Zero the ID, it is invalid now and style changes below may
-@@ -1530,6 +1531,10 @@ inline fn cursorChangePin(self: *Screen, new: Pin) void {
+@@ -1629,6 +1630,10 @@ inline fn cursorChangePin(self: *Screen, new: Pin) void {
      // Update our pin to the new page
      self.cursor.page_pin.* = new;
- 
+
 +    // Remember the heap link before style migration. Growing the
 +    // destination page replaces it and frees this object.
 +    const pre_style_link = self.cursor.hyperlink;
@@ -23,8 +23,8 @@ index d0d2b929..70b92124 100644
      // On the new page, we need to migrate our style
      if (old_style_) |old_style| {
          self.cursor.style = old_style;
-@@ -1546,10 +1551,14 @@ inline fn cursorChangePin(self: *Screen, new: Pin) void {
- 
+@@ -1645,10 +1650,14 @@ inline fn cursorChangePin(self: *Screen, new: Pin) void {
+
      // On the new page, we need to migrate our hyperlink
      if (self.cursor.hyperlink) |link| {
 -        // startHyperlink will try to free old hyperlinks, so set this
@@ -38,13 +38,13 @@ index d0d2b929..70b92124 100644
 +        // through a null pointer. We free the old link ourselves below.
          self.cursor.hyperlink = null;
 +        self.cursor.hyperlink_id = 0;
- 
+
          // Re-add
          self.startHyperlink(link.uri, switch (link.id) {
-@@ -5021,6 +5030,83 @@ test "Screen: cursorAbsolute to page with insufficient capacity" {
+@@ -5231,6 +5240,83 @@ test "Screen: cursorAbsolute to page with insufficient capacity" {
      new_page.assertIntegrity();
  }
- 
+
 +test "Screen: cursorAbsolute across a full page keeps the hyperlink" {
 +    const testing = std.testing;
 +    const alloc = testing.allocator;
@@ -66,7 +66,7 @@ index d0d2b929..70b92124 100644
 +        var n: u24 = 1;
 +        while (start_page.styles.add(
 +            start_page.memory,
-+            .{ .bg_color = .{ .rgb = @bitCast(n) } },
++            .{ .bg_color = .rgb(@bitCast(n)) },
 +        )) |_| n += 1 else |_| {}
 +    }
 +
@@ -107,7 +107,7 @@ index d0d2b929..70b92124 100644
 +        var n: u24 = 1;
 +        while (destination_page.styles.add(
 +            destination_page.memory,
-+            .{ .bg_color = .{ .rgb = @bitCast(n) } },
++            .{ .bg_color = .rgb(@bitCast(n)) },
 +        )) |_| n += 1 else |_| {}
 +    }
 +

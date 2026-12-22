@@ -32,7 +32,8 @@ def libc_contents(root: Path) -> str:
     for key, filename in required.items():
         if not (paths[key] / filename).is_file():
             raise ValueError(f"Windows SDK is incomplete: missing {paths[key] / filename}")
-    return "".join(f"{key}={value}\n" for key, value in paths.items()) + "gcc_dir=\n"
+    # Zig 0.17 requires every field, including empty non-Windows paths.
+    return "".join(f"{key}={value}\n" for key, value in paths.items()) + "cc_dir=\ndarwin_sdk_dir=\n"
 
 
 def libc_path() -> Path:
@@ -51,7 +52,7 @@ def setup(accept_license: bool) -> None:
     if not shutil.which("xwin"):
         raise ValueError("Install xwin first: cargo install xwin --locked")
     if not shutil.which(os.environ.get("ZIG", "zig")):
-        raise ValueError("Install Zig 0.16.0 first, or set ZIG to its executable.")
+        raise ValueError("Install Zig 0.17.1 first, or set ZIG to its executable.")
     SDK_ROOT.mkdir(parents=True, exist_ok=True)
     # SDK downloads can be large; /tmp is often RAM-backed on Linux.
     temp_parent = "/var/tmp" if sys.platform.startswith("linux") else None

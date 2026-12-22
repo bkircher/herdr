@@ -49,6 +49,30 @@ class VendorLibghosttyVtTests(unittest.TestCase):
                 with self.assertRaisesRegex(FileNotFoundError, "HEAD 012345678"):
                     ensure_dist_archive(repo)
 
+    def test_selects_release_archive_by_git_commit_not_filename(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            dist = repo / "zig-out" / "dist"
+            dist.mkdir(parents=True)
+            head = "1" * 40
+            archive = dist / "libghostty-vt-1.1.0.tar.gz"
+            stale = dist / "libghostty-vt-1.1.0-dev.tar.gz"
+            with tarfile.open(archive, "w:gz", pax_headers={"comment": head}) as tar:
+                tar.addfile(tarfile.TarInfo("libghostty-vt-1.1.0/LIB_VERSION"))
+            with tarfile.open(stale, "w:gz", pax_headers={"comment": "1" * 39 + "2"}) as tar:
+                tar.addfile(tarfile.TarInfo("libghostty-vt-1.1.0-dev/LIB_VERSION"))
+
+            with (
+                mock.patch("scripts.vendor_libghostty_vt.subprocess.run"),
+                mock.patch(
+                    "scripts.vendor_libghostty_vt.subprocess.check_output",
+                    side_effect=["", head, ""],
+                ),
+            ):
+                result = ensure_dist_archive(repo)
+
+            self.assertEqual(result, archive)
+
     def test_require_clean_checkout_rejects_tracked_and_untracked_changes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             repo = Path(temp_dir)
@@ -77,6 +101,8 @@ class VendorLibghosttyVtTests(unittest.TestCase):
         required = [
             root / "build.zig",
             root / "build.zig.zon",
+            root / "LIB_VERSION",
+            root / "deps" / "packages.nix",
             root / "CMakeLists.txt",
             root / "dist" / "cmake" / "ghostty-vt-config.cmake.in",
             root / "include" / "ghostty" / "vt.h",

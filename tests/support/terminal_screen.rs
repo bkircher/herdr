@@ -1,4 +1,4 @@
-use std::{mem::size_of, ptr};
+use std::ptr;
 
 // Reuse the generated C API; this test observer needs only terminal parsing and formatting.
 use ghostty_vt::ffi;
@@ -22,20 +22,6 @@ pub fn text(output: &[u8], cols: u16, rows: u16) -> String {
         terminal: ptr::null_mut(),
         formatter: ptr::null_mut(),
     };
-    let options = ffi::GhosttyFormatterTerminalOptions {
-        size: size_of::<ffi::GhosttyFormatterTerminalOptions>(),
-        emit: ffi::GhosttyFormatterFormat_GHOSTTY_FORMATTER_FORMAT_PLAIN,
-        trim: true,
-        extra: ffi::GhosttyFormatterTerminalExtra {
-            size: size_of::<ffi::GhosttyFormatterTerminalExtra>(),
-            screen: ffi::GhosttyFormatterScreenExtra {
-                size: size_of::<ffi::GhosttyFormatterScreenExtra>(),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-        ..Default::default()
-    };
     unsafe {
         assert_eq!(
             ffi::ghostty_terminal_new(ptr::null(), &mut screen.terminal, cols, rows),
@@ -43,11 +29,11 @@ pub fn text(output: &[u8], cols: u16, rows: u16) -> String {
         );
         ffi::ghostty_terminal_vt_write(screen.terminal, output.as_ptr(), output.len());
         assert_eq!(
+            // The formatter defaults to trimmed plain text, without unwrapping.
             ffi::ghostty_formatter_terminal_new(
                 ptr::null(),
                 &mut screen.formatter,
-                screen.terminal,
-                options,
+                screen.terminal
             ),
             ffi::GhosttyResult_GHOSTTY_SUCCESS
         );

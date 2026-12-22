@@ -19,7 +19,6 @@ use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::mem;
 use std::ops::RangeInclusive;
-use std::os::raw::c_char;
 use std::ptr;
 use std::slice;
 use std::sync::{Arc, Mutex, Once, OnceLock};
@@ -42,6 +41,14 @@ pub struct Error(ffi::GhosttyResult);
 enum FormatterFormat {
     Plain,
     Vt,
+}
+
+struct Formatter(ffi::GhosttyFormatter);
+
+impl Drop for Formatter {
+    fn drop(&mut self) {
+        unsafe { ffi::ghostty_formatter_free(self.0) };
+    }
 }
 
 impl FormatterFormat {
@@ -322,17 +329,11 @@ pub enum CursorVisualStyle {
 }
 
 impl CursorVisualStyle {
-    fn from_raw(value: ffi::GhosttyRenderStateCursorVisualStyle) -> Self {
+    fn from_raw(value: ffi::GhosttyCursorStyle) -> Self {
         match value {
-            ffi::GhosttyRenderStateCursorVisualStyle_GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK => {
-                Self::Block
-            }
-            ffi::GhosttyRenderStateCursorVisualStyle_GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE => {
-                Self::Underline
-            }
-            ffi::GhosttyRenderStateCursorVisualStyle_GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW => {
-                Self::BlockHollow
-            }
+            ffi::GhosttyCursorStyle_GHOSTTY_CURSOR_STYLE_BLOCK => Self::Block,
+            ffi::GhosttyCursorStyle_GHOSTTY_CURSOR_STYLE_UNDERLINE => Self::Underline,
+            ffi::GhosttyCursorStyle_GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW => Self::BlockHollow,
             _ => Self::Bar,
         }
     }
@@ -414,25 +415,29 @@ pub struct CellStyle {
 
 impl From<ffi::GhosttyStyle> for CellStyle {
     fn from(value: ffi::GhosttyStyle) -> Self {
+        // style.h packs GHOSTTY_STYLE_FLAG_* into the low byte. Bindgen
+        // does not emit the macros that cast their masks to GhosttyStyleFlags.
+        let flags = value.flags;
+        let underline = (flags >> ffi::GHOSTTY_STYLE_UNDERLINE_SHIFT) & 0x7;
         Self {
             fg_color: cell_color_from_style_color(value.fg_color),
             bg_color: cell_color_from_style_color(value.bg_color),
             underline_color: cell_color_from_style_color(value.underline_color),
-            bold: value.bold,
-            italic: value.italic,
-            faint: value.faint,
-            blink: value.blink,
-            inverse: value.inverse,
-            invisible: value.invisible,
-            strikethrough: value.strikethrough,
-            overline: value.overline,
-            underline: normalize_underline_style(value.underline),
-            underlined: value.underline != 0,
+            bold: flags & 1 != 0,
+            italic: flags & (1 << 1) != 0,
+            faint: flags & (1 << 2) != 0,
+            blink: flags & (1 << 3) != 0,
+            inverse: flags & (1 << 4) != 0,
+            invisible: flags & (1 << 5) != 0,
+            strikethrough: flags & (1 << 6) != 0,
+            overline: flags & (1 << 7) != 0,
+            underline: normalize_underline_style(underline),
+            underlined: underline != 0,
         }
     }
 }
 
-fn normalize_underline_style(value: std::os::raw::c_int) -> u8 {
+fn normalize_underline_style(value: u16) -> u8 {
     match value {
         0..=5 => value as u8,
         _ => 1,
@@ -440,7 +445,7 @@ fn normalize_underline_style(value: std::os::raw::c_int) -> u8 {
 }
 
 fn cell_color_from_style_color(color: ffi::GhosttyStyleColor) -> Option<CellColor> {
-    match color.tag {
+    match ffi::GhosttyStyleColorTag::from(color.tag) {
         ffi::GhosttyStyleColorTag_GHOSTTY_STYLE_COLOR_PALETTE => {
             // SAFETY: Ghostty's tagged union stores `palette` when the tag is PALETTE.
             Some(CellColor::Palette(unsafe { color.value.palette }))
@@ -579,11 +584,11 @@ unsafe extern "C" fn clipboard_write_trampoline(
     userdata: *mut c_void,
     write: *const ffi::GhosttyClipboardWrite,
 ) {
-    if write.is_null() || unsafe { (*write).size } < mem::size_of::<ffi::GhosttyClipboardWrite>() {
+    // SAFETY: libghostty-vt borrows the request for this synchronous callback.
+    let Some(write) = (unsafe { write.as_ref() }) else {
         return;
-    }
-    // The reply and request are borrowed only until this callback returns.
-    let Some(reply) = (unsafe { (*write).reply }) else {
+    };
+    let Some(reply) = write.reply else {
         return;
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -601,20 +606,11 @@ unsafe extern "C" fn clipboard_write_trampoline(
 
 unsafe fn capture_clipboard_write(
     userdata: *mut c_void,
-    write: *const ffi::GhosttyClipboardWrite,
+    request: &ffi::GhosttyClipboardWrite,
 ) -> ffi::GhosttyClipboardWriteResult {
-    if userdata.is_null() || write.is_null() {
+    if userdata.is_null() {
         return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA;
     }
-
-    let required_size = std::mem::offset_of!(ffi::GhosttyClipboardWrite, contents_len)
-        + std::mem::size_of::<usize>();
-    // SAFETY: size is the leading field of the live request.
-    if unsafe { (*write).size } < required_size {
-        return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA;
-    }
-    // SAFETY: the size check covers every field accessed below.
-    let request = unsafe { &*write };
     if request.location != ffi::GhosttyClipboardLocation_GHOSTTY_CLIPBOARD_LOCATION_STANDARD {
         return ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED;
     }
@@ -821,7 +817,7 @@ pub fn encode_focus(event: FocusEvent) -> Result<Vec<u8>, Error> {
     unsafe {
         ffi::ghostty_focus_encode(
             event.as_raw(),
-            buffer.as_mut_ptr().cast(),
+            buffer.as_mut_ptr(),
             buffer.len(),
             &mut required,
         )
@@ -1216,7 +1212,7 @@ impl Terminal {
     }
 
     pub fn modify_other_keys_enabled(&self) -> Result<bool, Error> {
-        self.get_bool(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS)
+        self.get_bool(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2)
     }
 
     pub fn active_screen(&self) -> Result<ActiveScreen, Error> {
@@ -1351,10 +1347,7 @@ impl Terminal {
     fn viewport_graphemes_and_style(&self, x: u16, y: u32) -> Result<(Vec<u32>, CellStyle), Error> {
         let grid_ref = self.grid_ref(ghostty_viewport_point(x, y))?;
         let graphemes = grid_ref_graphemes(&grid_ref)?;
-        let mut style = ffi::GhosttyStyle {
-            size: mem::size_of::<ffi::GhosttyStyle>(),
-            ..Default::default()
-        };
+        let mut style = ffi::GhosttyStyle::default();
         unsafe {
             ffi::ghostty_grid_ref_style(&grid_ref, &mut style).into_result()?;
         }
@@ -1548,10 +1541,7 @@ impl Terminal {
     }
 
     fn grid_ref(&self, point: ffi::GhosttyPoint) -> Result<ffi::GhosttyGridRef, Error> {
-        let mut grid_ref = ffi::GhosttyGridRef {
-            size: mem::size_of::<ffi::GhosttyGridRef>(),
-            ..Default::default()
-        };
+        let mut grid_ref = ffi::GhosttyGridRef::default();
         unsafe {
             ffi::ghostty_terminal_grid_ref(self.raw, point, &mut grid_ref).into_result()?;
         }
@@ -1632,21 +1622,14 @@ impl Terminal {
         unwrap: bool,
         trim: bool,
     ) -> Result<String, Error> {
-        let mut start_ref = ffi::GhosttyGridRef {
-            size: mem::size_of::<ffi::GhosttyGridRef>(),
-            ..Default::default()
-        };
-        let mut end_ref = ffi::GhosttyGridRef {
-            size: mem::size_of::<ffi::GhosttyGridRef>(),
-            ..Default::default()
-        };
+        let mut start_ref = ffi::GhosttyGridRef::default();
+        let mut end_ref = ffi::GhosttyGridRef::default();
         unsafe {
             ffi::ghostty_terminal_grid_ref(self.raw, start, &mut start_ref).into_result()?;
             ffi::ghostty_terminal_grid_ref(self.raw, end, &mut end_ref).into_result()?;
         }
 
         let selection = ffi::GhosttySelection {
-            size: mem::size_of::<ffi::GhosttySelection>(),
             start: start_ref,
             end: end_ref,
             rectangle,
@@ -1662,35 +1645,48 @@ impl Terminal {
         trim: bool,
     ) -> Result<String, Error> {
         let mut formatter: ffi::GhosttyFormatter = ptr::null_mut();
-        let options = ffi::GhosttyFormatterTerminalOptions {
-            size: mem::size_of::<ffi::GhosttyFormatterTerminalOptions>(),
-            emit: format.as_raw(),
-            unwrap,
-            trim,
-            extra: ffi::GhosttyFormatterTerminalExtra {
-                size: mem::size_of::<ffi::GhosttyFormatterTerminalExtra>(),
-                screen: ffi::GhosttyFormatterScreenExtra {
-                    size: mem::size_of::<ffi::GhosttyFormatterScreenExtra>(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            selection,
-        };
         unsafe {
-            ffi::ghostty_formatter_terminal_new(ptr::null(), &mut formatter, self.raw, options)
+            ffi::ghostty_formatter_terminal_new(ptr::null(), &mut formatter, self.raw)
                 .into_result()?;
         }
-
+        let formatter = Formatter(formatter);
+        let emit = format.as_raw();
+        let extras = ffi::GHOSTTY_FORMATTER_EXTRAS_NONE;
         let mut out_ptr = ptr::null_mut();
         let mut out_len = 0usize;
-        let result = unsafe {
-            ffi::ghostty_formatter_format_alloc(formatter, ptr::null(), &mut out_ptr, &mut out_len)
-        };
         unsafe {
-            ffi::ghostty_formatter_free(formatter);
+            for (option, value) in [
+                (
+                    ffi::GhosttyFormatterOption_GHOSTTY_FORMATTER_OPT_EMIT,
+                    ptr::from_ref(&emit).cast(),
+                ),
+                (
+                    ffi::GhosttyFormatterOption_GHOSTTY_FORMATTER_OPT_UNWRAP,
+                    ptr::from_ref(&unwrap).cast(),
+                ),
+                (
+                    ffi::GhosttyFormatterOption_GHOSTTY_FORMATTER_OPT_TRIM,
+                    ptr::from_ref(&trim).cast(),
+                ),
+                (
+                    ffi::GhosttyFormatterOption_GHOSTTY_FORMATTER_OPT_EXTRAS,
+                    ptr::from_ref(&extras).cast(),
+                ),
+                (
+                    ffi::GhosttyFormatterOption_GHOSTTY_FORMATTER_OPT_SELECTION,
+                    ptr::from_ref(selection).cast(),
+                ),
+            ] {
+                ffi::ghostty_formatter_set(formatter.0, option, value).into_result()?;
+            }
+            ffi::ghostty_formatter_format_alloc(
+                formatter.0,
+                ptr::null(),
+                &mut out_ptr,
+                &mut out_len,
+            )
+            .into_result()?;
         }
-        result.into_result()?;
 
         let text = if out_len == 0 {
             String::new()
@@ -1714,35 +1710,32 @@ impl Terminal {
 
     pub fn scroll_viewport_bottom(&mut self) {
         let viewport = ffi::GhosttyTerminalScrollViewport {
-            tag: ffi::GhosttyTerminalScrollViewportTag_GHOSTTY_SCROLL_VIEWPORT_BOTTOM,
+            tag: ffi::GhosttyTerminalScrollViewportTag_GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM,
             value: ffi::GhosttyTerminalScrollViewportValue::default(),
         };
         // SAFETY: self.raw is valid and viewport value matches the tag.
-        unsafe {
-            ffi::ghostty_terminal_scroll_viewport(self.raw, viewport);
-        }
+        let result = unsafe { ffi::ghostty_terminal_scroll_viewport(self.raw, viewport) };
+        debug_assert_eq!(result, ffi::GhosttyResult_GHOSTTY_SUCCESS);
     }
 
     pub fn scroll_viewport_delta(&mut self, delta: isize) {
         let viewport = ffi::GhosttyTerminalScrollViewport {
-            tag: ffi::GhosttyTerminalScrollViewportTag_GHOSTTY_SCROLL_VIEWPORT_DELTA,
+            tag: ffi::GhosttyTerminalScrollViewportTag_GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
             value: ffi::GhosttyTerminalScrollViewportValue { delta },
         };
         // SAFETY: self.raw is valid and viewport value matches the tag.
-        unsafe {
-            ffi::ghostty_terminal_scroll_viewport(self.raw, viewport);
-        }
+        let result = unsafe { ffi::ghostty_terminal_scroll_viewport(self.raw, viewport) };
+        debug_assert_eq!(result, ffi::GhosttyResult_GHOSTTY_SUCCESS);
     }
 
     pub fn scroll_viewport_row(&mut self, row: usize) {
         let viewport = ffi::GhosttyTerminalScrollViewport {
-            tag: ffi::GhosttyTerminalScrollViewportTag_GHOSTTY_SCROLL_VIEWPORT_ROW,
+            tag: ffi::GhosttyTerminalScrollViewportTag_GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW,
             value: ffi::GhosttyTerminalScrollViewportValue { row },
         };
         // SAFETY: self.raw is valid and viewport value matches the tag.
-        unsafe {
-            ffi::ghostty_terminal_scroll_viewport(self.raw, viewport);
-        }
+        let result = unsafe { ffi::ghostty_terminal_scroll_viewport(self.raw, viewport) };
+        debug_assert_eq!(result, ffi::GhosttyResult_GHOSTTY_SUCCESS);
     }
 
     pub fn cols(&self) -> Result<u16, Error> {
@@ -1878,7 +1871,7 @@ impl Terminal {
                 }
                 let generation = kitty_image_u64(
                     image,
-                    ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_GENERATION,
+                    ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION,
                 )?;
                 Ok(self.kitty_fingerprints.lock().ok().and_then(|cache| {
                     cache
@@ -1962,7 +1955,7 @@ impl Terminal {
         let (data_ptr, data_len) = data;
         let Ok(generation) = kitty_image_u64(
             image,
-            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_GENERATION,
+            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION,
         ) else {
             return kitty_image_fingerprint(data_ptr, data_len, image_width, image_height, format);
         };
@@ -2098,11 +2091,11 @@ impl Terminal {
 
         let image_width = kitty_image_u32(
             image,
-            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_WIDTH,
+            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH,
         )?;
         let image_height = kitty_image_u32(
             image,
-            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_HEIGHT,
+            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT,
         )?;
         let format = kitty_image_format(image)?;
         let compression = kitty_image_compression(image)?;
@@ -2227,11 +2220,11 @@ impl Terminal {
             }
             let image_width = kitty_image_u32(
                 image,
-                ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_WIDTH,
+                ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH,
             )?;
             let image_height = kitty_image_u32(
                 image,
-                ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_HEIGHT,
+                ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT,
             )?;
             let format = kitty_image_format(image)?;
             let compression = kitty_image_compression(image)?;
@@ -2743,7 +2736,7 @@ fn kitty_image_format(image: ffi::GhosttyKittyGraphicsImage) -> Result<KittyImag
     unsafe {
         ffi::ghostty_kitty_graphics_image_get(
             image,
-            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_FORMAT,
+            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT,
             (&mut out as *mut ffi::GhosttyKittyImageFormat).cast(),
         )
         .into_result()?;
@@ -2763,7 +2756,7 @@ fn kitty_image_compression(
     unsafe {
         ffi::ghostty_kitty_graphics_image_get(
             image,
-            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_COMPRESSION,
+            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_COMPRESSION,
             (&mut out as *mut ffi::GhosttyKittyImageCompression).cast(),
         )
         .into_result()?;
@@ -2776,55 +2769,29 @@ fn kitty_image_transmission_payload(
     decoded_format: KittyImageFormat,
     forwarding: bool,
 ) -> Result<(KittyImageFormat, *const u8, usize), Error> {
-    if !forwarding {
-        let (ptr, len) = kitty_image_data_ptr_len(image)?;
-        return Ok((decoded_format, ptr, len));
+    let mut payload = ffi::GhosttyString::default();
+    if forwarding {
+        let result = unsafe {
+            ffi::ghostty_kitty_graphics_image_get(
+                image,
+                ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_ENCODED_PNG,
+                ptr::from_mut(&mut payload).cast(),
+            )
+        };
+        if result != ffi::GhosttyResult_GHOSTTY_NO_VALUE {
+            result.into_result()?;
+            return Ok((KittyImageFormat::Png, payload.ptr, payload.len));
+        }
     }
-    let mut ptr_out: *const u8 = ptr::null();
-    let result = unsafe {
-        ffi::ghostty_kitty_graphics_image_get(
-            image,
-            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_ENCODED_PNG_PTR,
-            (&mut ptr_out as *mut *const u8).cast(),
-        )
-    };
-    if result == ffi::GhosttyResult_GHOSTTY_NO_VALUE {
-        let (ptr, len) = kitty_image_data_ptr_len(image)?;
-        return Ok((decoded_format, ptr, len));
-    }
-    result.into_result()?;
-    let mut len = 0usize;
     unsafe {
         ffi::ghostty_kitty_graphics_image_get(
             image,
-            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_ENCODED_PNG_LEN,
-            (&mut len as *mut usize).cast(),
+            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS,
+            ptr::from_mut(&mut payload).cast(),
         )
         .into_result()?;
     }
-    Ok((KittyImageFormat::Png, ptr_out, len))
-}
-
-fn kitty_image_data_ptr_len(
-    image: ffi::GhosttyKittyGraphicsImage,
-) -> Result<(*const u8, usize), Error> {
-    let mut ptr_out: *const u8 = ptr::null();
-    let mut len = 0usize;
-    unsafe {
-        ffi::ghostty_kitty_graphics_image_get(
-            image,
-            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR,
-            (&mut ptr_out as *mut *const u8).cast(),
-        )
-        .into_result()?;
-        ffi::ghostty_kitty_graphics_image_get(
-            image,
-            ffi::GhosttyKittyGraphicsImageData_GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN,
-            (&mut len as *mut usize).cast(),
-        )
-        .into_result()?;
-    }
-    Ok((ptr_out, len))
+    Ok((decoded_format, payload.ptr, payload.len))
 }
 
 fn kitty_image_data_from_ptr(ptr_out: *const u8, len: usize) -> Vec<u8> {
@@ -2982,7 +2949,7 @@ impl RenderState {
         unsafe {
             ffi::ghostty_render_state_set(
                 self.raw,
-                ffi::GhosttyRenderStateOption_GHOSTTY_RENDER_STATE_OPTION_DIRTY,
+                ffi::GhosttyRenderStateOption_GHOSTTY_RENDER_STATE_OPT_DIRTY,
                 (&value as *const ffi::GhosttyRenderStateDirty).cast(),
             )
             .into_result()
@@ -3048,39 +3015,39 @@ impl KeyEvent {
         })
     }
 
-    pub fn set_action(&mut self, action: ffi::GhosttyKeyAction) {
-        unsafe { ffi::ghostty_key_event_set_action(self.raw, action) }
+    pub fn set_action(&mut self, action: ffi::GhosttyKeyAction) -> Result<(), Error> {
+        unsafe { ffi::ghostty_key_event_set_action(self.raw, action) }.into_result()
     }
 
-    pub fn set_key(&mut self, key: ffi::GhosttyKey) {
-        unsafe { ffi::ghostty_key_event_set_key(self.raw, key) }
+    pub fn set_key(&mut self, key: ffi::GhosttyKey) -> Result<(), Error> {
+        unsafe { ffi::ghostty_key_event_set_key(self.raw, key) }.into_result()
     }
 
-    pub fn set_mods(&mut self, mods: u16) {
-        unsafe { ffi::ghostty_key_event_set_mods(self.raw, mods) }
+    pub fn set_mods(&mut self, mods: u16) -> Result<(), Error> {
+        unsafe { ffi::ghostty_key_event_set_mods(self.raw, mods) }.into_result()
     }
 
-    pub fn set_utf8(&mut self, text: &str) {
-        self.utf8 = Box::from(text);
-        unsafe {
-            ffi::ghostty_key_event_set_utf8(
-                self.raw,
-                self.utf8.as_ptr().cast::<c_char>(),
-                self.utf8.len(),
-            )
-        }
+    pub fn set_utf8(&mut self, text: &str) -> Result<(), Error> {
+        let utf8 = Box::<str>::from(text);
+        let value = ffi::GhosttyString {
+            ptr: utf8.as_ptr(),
+            len: utf8.len(),
+        };
+        unsafe { ffi::ghostty_key_event_set_utf8(self.raw, value) }.into_result()?;
+        self.utf8 = utf8;
+        Ok(())
     }
 
-    pub fn set_unshifted_codepoint(&mut self, codepoint: u32) {
-        unsafe { ffi::ghostty_key_event_set_unshifted_codepoint(self.raw, codepoint) }
+    pub fn set_unshifted_codepoint(&mut self, codepoint: u32) -> Result<(), Error> {
+        unsafe { ffi::ghostty_key_event_set_unshifted_codepoint(self.raw, codepoint) }.into_result()
     }
 
-    pub fn set_consumed_mods(&mut self, mods: u16) {
-        unsafe { ffi::ghostty_key_event_set_consumed_mods(self.raw, mods) }
+    pub fn set_consumed_mods(&mut self, mods: u16) -> Result<(), Error> {
+        unsafe { ffi::ghostty_key_event_set_consumed_mods(self.raw, mods) }.into_result()
     }
 
-    pub fn set_composing(&mut self, composing: bool) {
-        unsafe { ffi::ghostty_key_event_set_composing(self.raw, composing) }
+    pub fn set_composing(&mut self, composing: bool) -> Result<(), Error> {
+        unsafe { ffi::ghostty_key_event_set_composing(self.raw, composing) }.into_result()
     }
 }
 
@@ -3101,25 +3068,27 @@ impl KeyEncoder {
         Ok(Self { raw })
     }
 
-    pub fn set_from_terminal(&mut self, terminal: &Terminal) {
-        unsafe { ffi::ghostty_key_encoder_setopt_from_terminal(self.raw, terminal.raw()) }
+    pub fn set_from_terminal(&mut self, terminal: &Terminal) -> Result<(), Error> {
+        unsafe { ffi::ghostty_key_encoder_set_from_terminal(self.raw, terminal.raw()) }
+            .into_result()
     }
 
     /// Whether macOS Option acts as Alt (ESC prefix) rather than a text
     /// modifier. `set_from_terminal` resets this to false.
-    pub fn set_macos_option_as_alt(&mut self, enabled: bool) {
+    pub fn set_macos_option_as_alt(&mut self, enabled: bool) -> Result<(), Error> {
         let value = if enabled {
             ffi::GhosttyOptionAsAlt_GHOSTTY_OPTION_AS_ALT_TRUE
         } else {
             ffi::GhosttyOptionAsAlt_GHOSTTY_OPTION_AS_ALT_FALSE
         };
         unsafe {
-            ffi::ghostty_key_encoder_setopt(
+            ffi::ghostty_key_encoder_set(
                 self.raw,
                 ffi::GhosttyKeyEncoderOption_GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT,
                 (&value as *const ffi::GhosttyOptionAsAlt).cast(),
             )
         }
+        .into_result()
     }
 
     pub fn encode(&mut self, event: &KeyEvent) -> Result<Vec<u8>, Error> {
@@ -3149,26 +3118,27 @@ impl MouseEvent {
         Ok(Self { raw })
     }
 
-    pub fn set_action(&mut self, action: ffi::GhosttyMouseAction) {
-        unsafe { ffi::ghostty_mouse_event_set_action(self.raw, action) }
+    pub fn set_action(&mut self, action: ffi::GhosttyMouseAction) -> Result<(), Error> {
+        unsafe { ffi::ghostty_mouse_event_set_action(self.raw, action) }.into_result()
     }
 
-    pub fn set_button(&mut self, button: ffi::GhosttyMouseButton) {
-        unsafe { ffi::ghostty_mouse_event_set_button(self.raw, button) }
+    pub fn set_button(&mut self, button: ffi::GhosttyMouseButton) -> Result<(), Error> {
+        unsafe { ffi::ghostty_mouse_event_set_button(self.raw, button) }.into_result()
     }
 
-    pub fn clear_button(&mut self) {
-        unsafe { ffi::ghostty_mouse_event_clear_button(self.raw) }
+    pub fn clear_button(&mut self) -> Result<(), Error> {
+        unsafe { ffi::ghostty_mouse_event_clear_button(self.raw) }.into_result()
     }
 
-    pub fn set_mods(&mut self, mods: u16) {
-        unsafe { ffi::ghostty_mouse_event_set_mods(self.raw, mods) }
+    pub fn set_mods(&mut self, mods: u16) -> Result<(), Error> {
+        unsafe { ffi::ghostty_mouse_event_set_mods(self.raw, mods) }.into_result()
     }
 
-    pub fn set_position(&mut self, x: f32, y: f32) {
+    pub fn set_position(&mut self, x: f32, y: f32) -> Result<(), Error> {
         unsafe {
             ffi::ghostty_mouse_event_set_position(self.raw, ffi::GhosttyMousePosition { x, y })
         }
+        .into_result()
     }
 }
 
@@ -3189,8 +3159,9 @@ impl MouseEncoder {
         Ok(Self { raw })
     }
 
-    pub fn set_from_terminal(&mut self, terminal: &Terminal) {
-        unsafe { ffi::ghostty_mouse_encoder_setopt_from_terminal(self.raw, terminal.raw()) }
+    pub fn set_from_terminal(&mut self, terminal: &Terminal) -> Result<(), Error> {
+        unsafe { ffi::ghostty_mouse_encoder_set_from_terminal(self.raw, terminal.raw()) }
+            .into_result()
     }
 
     pub fn set_size(
@@ -3199,7 +3170,7 @@ impl MouseEncoder {
         screen_height: u32,
         cell_width: u32,
         cell_height: u32,
-    ) {
+    ) -> Result<(), Error> {
         let size = ffi::GhosttyMouseEncoderSize {
             size: std::mem::size_of::<ffi::GhosttyMouseEncoderSize>(),
             screen_width,
@@ -3212,22 +3183,24 @@ impl MouseEncoder {
             padding_left: 0,
         };
         unsafe {
-            ffi::ghostty_mouse_encoder_setopt(
+            ffi::ghostty_mouse_encoder_set(
                 self.raw,
                 ffi::GhosttyMouseEncoderOption_GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
                 (&size as *const ffi::GhosttyMouseEncoderSize).cast(),
             )
         }
+        .into_result()
     }
 
-    pub fn set_format(&mut self, format: ffi::GhosttyMouseFormat) {
+    pub fn set_format(&mut self, format: ffi::GhosttyMouseFormat) -> Result<(), Error> {
         unsafe {
-            ffi::ghostty_mouse_encoder_setopt(
+            ffi::ghostty_mouse_encoder_set(
                 self.raw,
                 ffi::GhosttyMouseEncoderOption_GHOSTTY_MOUSE_ENCODER_OPT_FORMAT,
                 (&format as *const ffi::GhosttyMouseFormat).cast(),
             )
         }
+        .into_result()
     }
 
     pub fn encode(&mut self, event: &MouseEvent) -> Result<Vec<u8>, Error> {
@@ -3244,7 +3217,7 @@ impl Drop for MouseEncoder {
 }
 
 fn encode_with_retry(
-    mut encode: impl FnMut(*mut c_char, usize, *mut usize) -> ffi::GhosttyResult,
+    mut encode: impl FnMut(*mut u8, usize, *mut usize) -> ffi::GhosttyResult,
 ) -> Result<Vec<u8>, Error> {
     let mut required = 0usize;
     let result = encode(ptr::null_mut(), 0, &mut required);
@@ -3253,12 +3226,7 @@ fn encode_with_retry(
     }
     let mut buffer = vec![0u8; required.max(16)];
     let mut written = 0usize;
-    encode(
-        buffer.as_mut_ptr().cast::<c_char>(),
-        buffer.len(),
-        &mut written,
-    )
-    .into_result()?;
+    encode(buffer.as_mut_ptr(), buffer.len(), &mut written).into_result()?;
     buffer.truncate(written);
     Ok(buffer)
 }
@@ -3369,7 +3337,7 @@ impl<'a> RowIter<'a> {
         unsafe {
             ffi::ghostty_render_state_row_set(
                 self.iterator.raw,
-                ffi::GhosttyRenderStateRowOption_GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY,
+                ffi::GhosttyRenderStateRowOption_GHOSTTY_RENDER_STATE_ROW_OPT_DIRTY,
                 (&dirty as *const bool).cast(),
             )
             .into_result()
@@ -3502,10 +3470,7 @@ impl<'a> RowCellIter<'a> {
 
     pub fn basic_data(&self) -> Result<CellBasicData, Error> {
         let mut raw = ffi::GhosttyCell::default();
-        let mut style = ffi::GhosttyStyle {
-            size: mem::size_of::<ffi::GhosttyStyle>(),
-            ..Default::default()
-        };
+        let mut style = ffi::GhosttyStyle::default();
         let mut has_styling = false;
         let row_keys = [
             ffi::GhosttyRenderStateRowCellsData_GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW,
@@ -3587,10 +3552,7 @@ impl<'a> RowCellIter<'a> {
     }
 
     pub fn style(&self) -> Result<CellStyle, Error> {
-        let mut style = ffi::GhosttyStyle {
-            size: mem::size_of::<ffi::GhosttyStyle>(),
-            ..Default::default()
-        };
+        let mut style = ffi::GhosttyStyle::default();
         unsafe {
             ffi::ghostty_render_state_row_cells_get(
                 self.cells.raw,
@@ -4071,6 +4033,20 @@ mod tests {
     }
 
     #[test]
+    fn linked_library_matches_vendored_version_and_bindings() {
+        let vendored = include_str!("../../../vendor/libghostty-vt/LIB_VERSION").trim();
+        // SAFETY: ghostty_version returns a static, null-terminated string.
+        let linked = unsafe { std::ffi::CStr::from_ptr(ffi::ghostty_version()) };
+        let headers = std::ffi::CStr::from_bytes_with_nul(ffi::GHOSTTY_VT_VERSION).unwrap();
+        assert_eq!(linked.to_str().unwrap(), vendored);
+        // The header omits pre-release and build suffixes.
+        assert_eq!(
+            headers.to_str().unwrap(),
+            vendored.split(['-', '+']).next().unwrap()
+        );
+    }
+
+    #[test]
     fn build_info_contract_matches_expected_vendored_features() {
         let _simd = build_info_bool(ffi::GhosttyBuildInfo_GHOSTTY_BUILD_INFO_SIMD);
         let _tmux_control_mode =
@@ -4340,23 +4316,29 @@ mod tests {
         assert!(terminal.mouse_tracking_enabled().unwrap());
 
         let mut key_encoder = KeyEncoder::new().unwrap();
-        key_encoder.set_from_terminal(&terminal);
+        key_encoder.set_from_terminal(&terminal).unwrap();
         let mut key_event = KeyEvent::new().unwrap();
-        key_event.set_action(ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS);
-        key_event.set_key(KEY_A);
-        key_event.set_mods(MOD_CTRL | MOD_SHIFT);
-        key_event.set_utf8("A");
-        key_event.set_unshifted_codepoint('a' as u32);
+        key_event
+            .set_action(ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS)
+            .unwrap();
+        key_event.set_key(KEY_A).unwrap();
+        key_event.set_mods(MOD_CTRL | MOD_SHIFT).unwrap();
+        key_event.set_utf8("A").unwrap();
+        key_event.set_unshifted_codepoint('a' as u32).unwrap();
         let encoded_key = key_encoder.encode(&key_event).unwrap();
         assert_eq!(encoded_key, b"\x1b[97;6u");
 
         let mut mouse_encoder = MouseEncoder::new().unwrap();
-        mouse_encoder.set_from_terminal(&terminal);
-        mouse_encoder.set_size(80, 24, 1, 1);
+        mouse_encoder.set_from_terminal(&terminal).unwrap();
+        mouse_encoder.set_size(80, 24, 1, 1).unwrap();
         let mut mouse_event = MouseEvent::new().unwrap();
-        mouse_event.set_action(ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS);
-        mouse_event.set_button(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_LEFT);
-        mouse_event.set_position(0.0, 0.0);
+        mouse_event
+            .set_action(ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS)
+            .unwrap();
+        mouse_event
+            .set_button(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_LEFT)
+            .unwrap();
+        mouse_event.set_position(0.0, 0.0).unwrap();
         let encoded_mouse = mouse_encoder.encode(&mouse_event).unwrap();
         assert_eq!(encoded_mouse, b"\x1b[<0;1;1M");
     }
@@ -4951,7 +4933,6 @@ mod tests {
     fn invoke_clipboard_callback(
         terminal: &mut Terminal,
         contents: &[ffi::GhosttyClipboardContent],
-        size: usize,
     ) -> ffi::GhosttyClipboardWriteResult {
         unsafe extern "C" fn reply(
             request: *const ffi::GhosttyClipboardWrite,
@@ -4970,7 +4951,6 @@ mod tests {
             0usize,
         );
         let request = ffi::GhosttyClipboardWrite {
-            size,
             location: ffi::GhosttyClipboardLocation_GHOSTTY_CLIPBOARD_LOCATION_STANDARD,
             contents: contents.as_ptr(),
             contents_len: contents.len(),
@@ -4986,10 +4966,7 @@ mod tests {
                 &request,
             );
         }
-        assert_eq!(
-            response.2,
-            usize::from(size >= mem::size_of::<ffi::GhosttyClipboardWrite>())
-        );
+        assert_eq!(response.2, 1);
         assert!(!response.1, "migration must not create clipboard grants");
         response.0
     }
@@ -4997,38 +4974,41 @@ mod tests {
     #[test]
     fn clipboard_callback_ignores_clear_and_rejects_unsupported_writes() {
         let mut terminal = Terminal::new(10, 5, 0).unwrap();
-        let full_size = std::mem::size_of::<ffi::GhosttyClipboardWrite>();
         let success = ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS;
         let unsupported =
             ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED;
         let invalid = ffi::GhosttyClipboardWriteResult_GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA;
 
-        assert_eq!(
-            invoke_clipboard_callback(&mut terminal, &[], full_size),
-            success
-        );
+        assert_eq!(invoke_clipboard_callback(&mut terminal, &[]), success);
         assert!(terminal.take_clipboard_writes().is_empty());
 
         let empty = test_clipboard_content(b"text/plain", b"");
         assert_eq!(
-            invoke_clipboard_callback(&mut terminal, &[empty], full_size),
+            invoke_clipboard_callback(&mut terminal, &[empty]),
             unsupported
         );
         let text = test_clipboard_content(b"text/plain", b"text");
         let image = test_clipboard_content(b"image/png", b"image");
         assert_eq!(
-            invoke_clipboard_callback(&mut terminal, &[text, image], full_size),
+            invoke_clipboard_callback(&mut terminal, &[text, image]),
             unsupported
         );
 
         let oversized = vec![b'x'; MAX_CLIPBOARD_BYTES + 1];
         let oversized = test_clipboard_content(b"text/plain", &oversized);
         assert_eq!(
-            invoke_clipboard_callback(&mut terminal, &[oversized], full_size),
+            invoke_clipboard_callback(&mut terminal, &[oversized]),
             invalid
         );
+        let malformed = ffi::GhosttyClipboardContent {
+            data: ffi::GhosttyString {
+                ptr: ptr::null(),
+                len: 1,
+            },
+            ..text
+        };
         assert_eq!(
-            invoke_clipboard_callback(&mut terminal, &[text], full_size - 1),
+            invoke_clipboard_callback(&mut terminal, &[malformed]),
             invalid
         );
         assert!(terminal.take_clipboard_writes().is_empty());
@@ -5050,6 +5030,47 @@ mod tests {
 
         terminal.write(b"\x1b]52;c;\x07");
         assert!(terminal.take_clipboard_writes().is_empty());
+    }
+
+    #[test]
+    fn render_cells_decode_packed_style_flags_and_underlines() {
+        let mut terminal = Terminal::new(8, 3, 0).unwrap();
+        terminal.write(b"\x1b[1;3;4:3;7;9mA\x1b[0;2;5;8;53mB");
+        let mut state = RenderState::new().unwrap();
+        state.update(&terminal).unwrap();
+        let mut iterator = RowIterator::new().unwrap();
+        let mut rows = state.populate_row_iterator(&mut iterator).unwrap();
+        assert!(rows.next());
+        let mut row_cells = RowCells::new().unwrap();
+        let mut cells = rows.populate_cells(&mut row_cells).unwrap();
+
+        assert!(cells.next());
+        let first = cells.basic_data().unwrap().style;
+        assert!(cells.next());
+        let second = cells.basic_data().unwrap().style;
+
+        assert_eq!(
+            first,
+            CellStyle {
+                bold: true,
+                italic: true,
+                inverse: true,
+                strikethrough: true,
+                underline: 3,
+                underlined: true,
+                ..CellStyle::default()
+            }
+        );
+        assert_eq!(
+            second,
+            CellStyle {
+                faint: true,
+                blink: true,
+                invisible: true,
+                overline: true,
+                ..CellStyle::default()
+            }
+        );
     }
 
     #[test]

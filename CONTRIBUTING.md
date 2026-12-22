@@ -133,8 +133,10 @@ acceptance. No Windows machine is needed. For noninteractive setup, pass
 The SDK is stored in `~/.local/share/herdr/windows-cross/` and reused across
 worktrees; subsequent `just check` and `just windows-lint` runs use it automatically.
 An existing SDK can be selected with `LIBGHOSTTY_VT_WINDOWS_LIBC`, pointing to its
-Zig libc configuration file. Ordinary native Linux/macOS builds do not need this
-setup. Native Windows builds use the SDK installed with Visual Studio Build Tools.
+Zig libc configuration file. If you generated it with Zig 0.16, add an empty
+`darwin_sdk_dir=` line for Zig 0.17.1. You don't need to download the SDK again.
+Ordinary native Linux/macOS builds do not need this setup. Native Windows builds
+use the SDK installed with Visual Studio Build Tools.
 
 ### Handle documentation correctly
 
